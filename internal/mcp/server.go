@@ -41,7 +41,7 @@ type toolDef struct {
 var tools = []toolDef{
 	{
 		Name:        "get_weekly_summary",
-		Description: "Get a weekly focus activity summary for timecard generation. Returns attributed project time, unattributed app time, meetings, and inactivity.",
+		Description: "Get a weekly focus activity summary for timecard generation. Returns attributed project time, unattributed app time, meetings, and inactivity. Project and app time leaves out idle periods of 10 minutes or more. Meetings are also part of project or app time, so do not add them again.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -60,7 +60,7 @@ var tools = []toolDef{
 			"properties": {
 				"process_name": {"type": "string", "description": "Process name (e.g. acad.exe)"},
 				"date_from": {"type": "string", "description": "Start date (ISO, e.g. 2026-03-02)"},
-				"date_to": {"type": "string", "description": "End date (ISO, e.g. 2026-03-08)"}
+				"date_to": {"type": "string", "description": "End date, inclusive (ISO, e.g. 2026-03-08)"}
 			},
 			"required": ["process_name", "date_from", "date_to"]
 		}`),
@@ -80,12 +80,12 @@ var tools = []toolDef{
 	},
 	{
 		Name:        "get_daily_breakdown",
-		Description: "Get focus time grouped by date, with project attribution, sample titles, and meetings per day. Ideal for generating QuickBooks Time entries or daily timecards.",
+		Description: "Get focus time grouped by date, with project attribution, sample titles, and meetings per day. Days are local. Project and app time leaves out idle periods of 10 minutes or more. Meetings are also part of project or app time, so do not add them again. Ideal for generating QuickBooks Time entries or daily timecards.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"date_from": {"type": "string", "description": "Start date (ISO, e.g. 2026-03-02). Defaults to current week Monday."},
-				"date_to": {"type": "string", "description": "End date (ISO, e.g. 2026-03-08). Defaults to Sunday after date_from."}
+				"date_to": {"type": "string", "description": "End date, inclusive (ISO, e.g. 2026-03-08). Defaults to 6 days after date_from."}
 			}
 		}`),
 	},
@@ -263,16 +263,34 @@ func callGetFocusTime(dbpath string, args json.RawMessage) (json.RawMessage, err
 		return nil, fmt.Errorf("process_name, date_from, and date_to are required")
 	}
 
-	dateFrom, err := time.Parse("2006-01-02", a.DateFrom)
+	from, to, err := dateRange(a.DateFrom, a.DateTo, time.Time{}, time.Time{})
 	if err != nil {
-		return nil, fmt.Errorf("invalid date_from: %w", err)
+		return nil, err
 	}
-	dateTo, err := time.Parse("2006-01-02", a.DateTo)
-	if err != nil {
-		return nil, fmt.Errorf("invalid date_to: %w", err)
-	}
+	return db.GetFocusTime(dbpath, a.ProcessName, from, to)
+}
 
-	return db.GetFocusTime(dbpath, a.ProcessName, dateFrom, dateTo)
+// dateRange turns an inclusive pair of ISO dates into local midnights
+// [from, to). An empty date takes its default; a zero defaultLast means the
+// sixth day after from, so the range is one week.
+func dateRange(dateFrom, dateTo string, defaultFrom, defaultLast time.Time) (from, to time.Time, err error) {
+	from, last := defaultFrom, defaultLast
+	if dateFrom != "" {
+		if from, err = time.ParseInLocation("2006-01-02", dateFrom, time.Local); err != nil {
+			return from, to, fmt.Errorf("invalid date_from: %w", err)
+		}
+	}
+	if dateTo != "" {
+		if last, err = time.ParseInLocation("2006-01-02", dateTo, time.Local); err != nil {
+			return from, to, fmt.Errorf("invalid date_to: %w", err)
+		}
+	} else if last.IsZero() {
+		last = from.AddDate(0, 0, 6)
+	}
+	if last.Before(from) {
+		return from, to, fmt.Errorf("date_to %s is before date_from %s", last.Format("2006-01-02"), from.Format("2006-01-02"))
+	}
+	return from, last.AddDate(0, 0, 1), nil
 }
 
 func callListTopApps(dbpath string, args json.RawMessage) (json.RawMessage, error) {
@@ -306,35 +324,11 @@ func callGetDailyBreakdown(dbpath string, args json.RawMessage) (json.RawMessage
 		json.Unmarshal(args, &a)
 	}
 
-	var dateFrom time.Time
-	if a.DateFrom == "" {
-		dateFrom = db.CurrentWeekMonday()
-	} else {
-		var err error
-		dateFrom, err = time.Parse("2006-01-02", a.DateFrom)
-		if err != nil {
-			return nil, fmt.Errorf("invalid date_from: %w", err)
-		}
+	from, to, err := dateRange(a.DateFrom, a.DateTo, db.CurrentWeekMonday(), time.Time{})
+	if err != nil {
+		return nil, err
 	}
-
-	var dateTo time.Time
-	if a.DateTo == "" {
-		dateTo = dateFrom.AddDate(0, 0, 7)
-	} else {
-		var err error
-		dateTo, err = time.Parse("2006-01-02", a.DateTo)
-		if err != nil {
-			return nil, fmt.Errorf("invalid date_to: %w", err)
-		}
-	}
-
-	// When date_from == date_to the exclusive upper bound produces an empty range.
-	// Auto-increment date_to by one day so a single-day query returns data.
-	if dateTo.Equal(dateFrom) {
-		dateTo = dateFrom.AddDate(0, 0, 1)
-	}
-
-	return db.GetDailyBreakdown(dbpath, dateFrom, dateTo)
+	return db.GetDailyBreakdown(dbpath, from, to)
 }
 
 func callGetTimesheet(dbpath string, args json.RawMessage) (json.RawMessage, error) {
@@ -345,21 +339,13 @@ func callGetTimesheet(dbpath string, args json.RawMessage) (json.RawMessage, err
 	if len(args) > 0 {
 		json.Unmarshal(args, &a)
 	}
-	from := db.CurrentWeekMonday()
 	now := time.Now()
-	to := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
-	var err error
-	if a.DateFrom != "" {
-		if from, err = time.ParseInLocation("2006-01-02", a.DateFrom, time.Local); err != nil {
-			return nil, fmt.Errorf("invalid date_from: %w", err)
-		}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	from, to, err := dateRange(a.DateFrom, a.DateTo, db.CurrentWeekMonday(), today)
+	if err != nil {
+		return nil, err
 	}
-	if a.DateTo != "" {
-		if to, err = time.ParseInLocation("2006-01-02", a.DateTo, time.Local); err != nil {
-			return nil, fmt.Errorf("invalid date_to: %w", err)
-		}
-	}
-	r, err := timesheet.Generate(dbpath, from, to.AddDate(0, 0, 1), timesheet.DefaultGenerateOptions())
+	r, err := timesheet.Generate(dbpath, from, to, timesheet.DefaultGenerateOptions())
 	if err != nil {
 		return nil, err
 	}

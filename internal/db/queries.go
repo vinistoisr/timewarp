@@ -1,17 +1,19 @@
 package db
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
+
+// AwayThreshold is the shortest idle period treated as time away from the PC.
+// Shorter ones, such as reading a drawing, still count as work.
+const AwayThreshold = 10 * time.Minute
 
 type WeeklySummary struct {
 	Week               string              `json:"week"`
@@ -53,333 +55,6 @@ type TopApp struct {
 	TotalMinutes float64 `json:"total_minutes"`
 }
 
-// openAllDBs opens all focus-*.db files in the given directory.
-func openAllDBs(dbpath string) ([]*sql.DB, error) {
-	pattern := filepath.Join(dbpath, "timewarp-*.db")
-	matches, err := filepath.Glob(pattern)
-	if err != nil {
-		return nil, fmt.Errorf("glob: %w", err)
-	}
-	if len(matches) == 0 {
-		return nil, fmt.Errorf("no focus-*.db files found in %s", dbpath)
-	}
-
-	var dbs []*sql.DB
-	for _, m := range matches {
-		dsn := fmt.Sprintf("file:%s?_journal_mode=WAL&_busy_timeout=5000&mode=ro", m)
-		d, err := sql.Open("sqlite", dsn)
-		if err != nil {
-			d.Close()
-			for _, prev := range dbs {
-				prev.Close()
-			}
-			return nil, fmt.Errorf("open %s: %w", m, err)
-		}
-		d.SetMaxOpenConns(1)
-		dbs = append(dbs, d)
-	}
-	return dbs, nil
-}
-
-func GetWeeklySummary(dbpath string, weekStart time.Time) (json.RawMessage, error) {
-	dbs, err := openAllDBs(dbpath)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		for _, d := range dbs {
-			d.Close()
-		}
-	}()
-
-	weekEnd := weekStart.AddDate(0, 0, 7)
-	weekStr := fmt.Sprintf("%s/%s", weekStart.Format("2006-01-02"), weekEnd.Format("2006-01-02"))
-
-	machineSet := map[string]bool{}
-	// project_number -> aggregation
-	type projAgg struct {
-		minutes    float64
-		processes  map[string]bool
-		titles     []string
-	}
-	attributed := map[string]*projAgg{}
-
-	// process -> aggregation (unattributed)
-	type appAgg struct {
-		minutes float64
-		titles  []string
-	}
-	unattributed := map[string]*appAgg{}
-
-	// meeting subject -> aggregation
-	type mtgAgg struct {
-		minutes  float64
-		sessions int
-	}
-	meetings := map[string]*mtgAgg{}
-
-	var totalInactivity float64
-
-	startStr := weekStart.Format("2006-01-02 15:04:05")
-	endStr := weekEnd.Format("2006-01-02 15:04:05")
-
-	for _, db := range dbs {
-		// Machines
-		rows, err := db.Query(`SELECT DISTINCT hostname FROM focus_events WHERE started_at >= ? AND started_at < ?`, startStr, endStr)
-		if err == nil {
-			for rows.Next() {
-				var h string
-				rows.Scan(&h)
-				machineSet[h] = true
-			}
-			rows.Close()
-		}
-
-		// Focus events
-		rows, err = db.Query(`SELECT process_name, window_title, project_number, duration_seconds FROM focus_events WHERE started_at >= ? AND started_at < ?`, startStr, endStr)
-		if err == nil {
-			for rows.Next() {
-				var proc, title string
-				var projNum sql.NullString
-				var dur float64
-				rows.Scan(&proc, &title, &projNum, &dur)
-				mins := dur / 60.0
-
-				if projNum.Valid && projNum.String != "" {
-					agg, ok := attributed[projNum.String]
-					if !ok {
-						agg = &projAgg{processes: map[string]bool{}}
-						attributed[projNum.String] = agg
-					}
-					agg.minutes += mins
-					agg.processes[proc] = true
-					if len(agg.titles) < 3 {
-						agg.titles = append(agg.titles, title)
-					}
-				} else {
-					agg, ok := unattributed[proc]
-					if !ok {
-						agg = &appAgg{}
-						unattributed[proc] = agg
-					}
-					agg.minutes += mins
-					if len(agg.titles) < 3 {
-						agg.titles = append(agg.titles, title)
-					}
-				}
-			}
-			rows.Close()
-		}
-
-		// Meetings
-		rows, err = db.Query(`SELECT subject, duration_seconds FROM meeting_sessions WHERE started_at >= ? AND started_at < ?`, startStr, endStr)
-		if err == nil {
-			for rows.Next() {
-				var subj string
-				var dur float64
-				rows.Scan(&subj, &dur)
-				agg, ok := meetings[subj]
-				if !ok {
-					agg = &mtgAgg{}
-					meetings[subj] = agg
-				}
-				agg.minutes += dur / 60.0
-				agg.sessions++
-			}
-			rows.Close()
-		}
-
-		// Inactivity
-		row := db.QueryRow(`SELECT COALESCE(SUM(duration_seconds), 0) FROM inactivity_periods WHERE started_at >= ? AND started_at < ?`, startStr, endStr)
-		var inact float64
-		if row.Scan(&inact) == nil {
-			totalInactivity += inact / 60.0
-		}
-	}
-
-	// Build result
-	var machines []string
-	for m := range machineSet {
-		machines = append(machines, m)
-	}
-
-	var attrList []AttributedProject
-	for pn, agg := range attributed {
-		var procs []string
-		for p := range agg.processes {
-			procs = append(procs, p)
-		}
-		attrList = append(attrList, AttributedProject{
-			ProjectNumber: pn,
-			TotalMinutes:  round1(agg.minutes),
-			Processes:     procs,
-			SampleTitles:  agg.titles,
-		})
-	}
-
-	var unattrList []UnattributedApp
-	for proc, agg := range unattributed {
-		unattrList = append(unattrList, UnattributedApp{
-			Process:      proc,
-			TotalMinutes: round1(agg.minutes),
-			SampleTitles: agg.titles,
-		})
-	}
-
-	var mtgList []MeetingSummary
-	for subj, agg := range meetings {
-		mtgList = append(mtgList, MeetingSummary{
-			Subject:      subj,
-			TotalMinutes: round1(agg.minutes),
-			Sessions:     agg.sessions,
-		})
-	}
-
-	summary := WeeklySummary{
-		Week:              weekStr,
-		Machines:          machines,
-		Attributed:        attrList,
-		Unattributed:      unattrList,
-		Meetings:          mtgList,
-		InactivityMinutes: round1(totalInactivity),
-	}
-
-	return json.Marshal(summary)
-}
-
-func GetFocusTime(dbpath string, processName string, dateFrom, dateTo time.Time) (json.RawMessage, error) {
-	dbs, err := openAllDBs(dbpath)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		for _, d := range dbs {
-			d.Close()
-		}
-	}()
-
-	fromStr := dateFrom.Format("2006-01-02 15:04:05")
-	toStr := dateTo.Format("2006-01-02 15:04:05")
-	procLower := strings.ToLower(processName)
-
-	var totalSeconds float64
-	for _, db := range dbs {
-		row := db.QueryRow(
-			`SELECT COALESCE(SUM(duration_seconds), 0) FROM focus_events WHERE LOWER(process_name) = ? AND started_at >= ? AND started_at < ?`,
-			procLower, fromStr, toStr,
-		)
-		var s float64
-		if row.Scan(&s) == nil {
-			totalSeconds += s
-		}
-	}
-
-	result := FocusTimeResult{
-		ProcessName:  processName,
-		TotalMinutes: round1(totalSeconds / 60.0),
-		DateFrom:     dateFrom.Format("2006-01-02"),
-		DateTo:       dateTo.Format("2006-01-02"),
-	}
-	return json.Marshal(result)
-}
-
-func ListTopApps(dbpath string, weekStart time.Time) (json.RawMessage, error) {
-	dbs, err := openAllDBs(dbpath)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		for _, d := range dbs {
-			d.Close()
-		}
-	}()
-
-	weekEnd := weekStart.AddDate(0, 0, 7)
-	startStr := weekStart.Format("2006-01-02 15:04:05")
-	endStr := weekEnd.Format("2006-01-02 15:04:05")
-
-	totals := map[string]float64{}
-	for _, db := range dbs {
-		rows, err := db.Query(
-			`SELECT process_name, SUM(duration_seconds) FROM focus_events WHERE started_at >= ? AND started_at < ? GROUP BY process_name`,
-			startStr, endStr,
-		)
-		if err != nil {
-			continue
-		}
-		for rows.Next() {
-			var proc string
-			var dur float64
-			rows.Scan(&proc, &dur)
-			totals[proc] += dur
-		}
-		rows.Close()
-	}
-
-	// Sort by total and take top 10
-	type kv struct {
-		proc string
-		dur  float64
-	}
-	var sorted []kv
-	for p, d := range totals {
-		sorted = append(sorted, kv{p, d})
-	}
-	// Simple selection sort for <=N items
-	for i := 0; i < len(sorted); i++ {
-		for j := i + 1; j < len(sorted); j++ {
-			if sorted[j].dur > sorted[i].dur {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
-			}
-		}
-	}
-	if len(sorted) > 10 {
-		sorted = sorted[:10]
-	}
-
-	var result []TopApp
-	for _, s := range sorted {
-		result = append(result, TopApp{
-			ProcessName:  s.proc,
-			TotalMinutes: round1(s.dur / 60.0),
-		})
-	}
-
-	return json.Marshal(result)
-}
-
-// currentWeekMonday returns the Monday of the current week.
-func CurrentWeekMonday() time.Time {
-	now := time.Now().UTC()
-	weekday := now.Weekday()
-	if weekday == time.Sunday {
-		weekday = 7
-	}
-	monday := now.AddDate(0, 0, -int(weekday-time.Monday))
-	return time.Date(monday.Year(), monday.Month(), monday.Day(), 0, 0, 0, 0, time.UTC)
-}
-
-// ParseWeekStart parses an ISO date string and ensures it's a Monday.
-func ParseWeekStart(s string) (time.Time, error) {
-	t, err := time.Parse("2006-01-02", s)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("invalid date: %w", err)
-	}
-	if t.Weekday() != time.Monday {
-		return time.Time{}, fmt.Errorf("date %s is not a Monday", s)
-	}
-	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC), nil
-}
-
-// ExeDir returns the directory of the running executable.
-func ExeDir() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return "."
-	}
-	return filepath.Dir(exe)
-}
-
 type DailyBreakdown struct {
 	DateFrom string             `json:"date_from"`
 	DateTo   string             `json:"date_to"`
@@ -395,164 +70,234 @@ type DayEntry struct {
 	TotalMinutes      float64             `json:"total_minutes"`
 }
 
-func GetDailyBreakdown(dbpath string, dateFrom, dateTo time.Time) (json.RawMessage, error) {
-	dbs, err := openAllDBs(dbpath)
+// GetWeeklySummary totals the seven days from weekStart, in weekStart's time zone.
+func GetWeeklySummary(dbpath string, weekStart time.Time) (json.RawMessage, error) {
+	weekEnd := weekStart.AddDate(0, 0, 7)
+	a, err := loadActivity(dbpath, weekStart, weekEnd)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		for _, d := range dbs {
-			d.Close()
-		}
-	}()
+	s := a.summarize(weekStart, weekEnd)
+	return json.Marshal(WeeklySummary{
+		Week:              isoDate(weekStart) + "/" + lastDay(weekEnd),
+		Machines:          s.machines,
+		Attributed:        s.attributed,
+		Unattributed:      s.unattributed,
+		Meetings:          s.meetings,
+		InactivityMinutes: s.inactivity,
+	})
+}
 
-	var days []DayEntry
-	for d := dateFrom; d.Before(dateTo); d = d.AddDate(0, 0, 1) {
-		dayStart := d.Format("2006-01-02 15:04:05")
-		dayEnd := d.AddDate(0, 0, 1).Format("2006-01-02 15:04:05")
-
-		type projAgg struct {
-			minutes   float64
-			processes map[string]bool
-			titles    []string
-		}
-		attributed := map[string]*projAgg{}
-
-		type appAgg struct {
-			minutes float64
-			titles  []string
-		}
-		unattributed := map[string]*appAgg{}
-
-		type mtgAgg struct {
-			minutes  float64
-			sessions int
-		}
-		meetings := map[string]*mtgAgg{}
-
-		var totalInactivity float64
-
-		for _, db := range dbs {
-			rows, err := db.Query(`SELECT process_name, window_title, project_number, duration_seconds FROM focus_events WHERE started_at >= ? AND started_at < ?`, dayStart, dayEnd)
-			if err == nil {
-				for rows.Next() {
-					var proc, title string
-					var projNum sql.NullString
-					var dur float64
-					rows.Scan(&proc, &title, &projNum, &dur)
-					mins := dur / 60.0
-
-					if projNum.Valid && projNum.String != "" {
-						agg, ok := attributed[projNum.String]
-						if !ok {
-							agg = &projAgg{processes: map[string]bool{}}
-							attributed[projNum.String] = agg
-						}
-						agg.minutes += mins
-						agg.processes[proc] = true
-						if len(agg.titles) < 3 {
-							agg.titles = append(agg.titles, title)
-						}
-					} else {
-						agg, ok := unattributed[proc]
-						if !ok {
-							agg = &appAgg{}
-							unattributed[proc] = agg
-						}
-						agg.minutes += mins
-						if len(agg.titles) < 3 {
-							agg.titles = append(agg.titles, title)
-						}
-					}
-				}
-				rows.Close()
-			}
-
-			rows, err = db.Query(`SELECT subject, duration_seconds FROM meeting_sessions WHERE started_at >= ? AND started_at < ?`, dayStart, dayEnd)
-			if err == nil {
-				for rows.Next() {
-					var subj string
-					var dur float64
-					rows.Scan(&subj, &dur)
-					agg, ok := meetings[subj]
-					if !ok {
-						agg = &mtgAgg{}
-						meetings[subj] = agg
-					}
-					agg.minutes += dur / 60.0
-					agg.sessions++
-				}
-				rows.Close()
-			}
-
-			row := db.QueryRow(`SELECT COALESCE(SUM(duration_seconds), 0) FROM inactivity_periods WHERE started_at >= ? AND started_at < ?`, dayStart, dayEnd)
-			var inact float64
-			if row.Scan(&inact) == nil {
-				totalInactivity += inact / 60.0
-			}
-		}
-
-		var attrList []AttributedProject
-		for pn, agg := range attributed {
-			var procs []string
-			for p := range agg.processes {
-				procs = append(procs, p)
-			}
-			attrList = append(attrList, AttributedProject{
-				ProjectNumber: pn,
-				TotalMinutes:  round1(agg.minutes),
-				Processes:     procs,
-				SampleTitles:  agg.titles,
-			})
-		}
-
-		var unattrList []UnattributedApp
-		for proc, agg := range unattributed {
-			unattrList = append(unattrList, UnattributedApp{
-				Process:      proc,
-				TotalMinutes: round1(agg.minutes),
-				SampleTitles: agg.titles,
-			})
-		}
-
-		var mtgList []MeetingSummary
-		for subj, agg := range meetings {
-			mtgList = append(mtgList, MeetingSummary{
-				Subject:      subj,
-				TotalMinutes: round1(agg.minutes),
-				Sessions:     agg.sessions,
-			})
-		}
-
-		var totalMins float64
-		for _, a := range attrList {
-			totalMins += a.TotalMinutes
-		}
-		for _, u := range unattrList {
-			totalMins += u.TotalMinutes
-		}
-		for _, m := range mtgList {
-			totalMins += m.TotalMinutes
-		}
-
-		days = append(days, DayEntry{
-			Date:              d.Format("2006-01-02"),
-			Attributed:        attrList,
-			Unattributed:      unattrList,
-			Meetings:          mtgList,
-			InactivityMinutes: round1(totalInactivity),
-			TotalMinutes:      round1(totalMins),
-		})
+// GetFocusTime totals one process over [from, to).
+func GetFocusTime(dbpath string, processName string, from, to time.Time) (json.RawMessage, error) {
+	a, err := loadActivity(dbpath, from, to)
+	if err != nil {
+		return nil, err
 	}
+	var total time.Duration
+	for _, f := range a.focus {
+		if strings.EqualFold(f.process, processName) {
+			total += a.worked(f, from, to)
+		}
+	}
+	return json.Marshal(FocusTimeResult{
+		ProcessName:  processName,
+		TotalMinutes: minutes(total),
+		DateFrom:     isoDate(from),
+		DateTo:       lastDay(to),
+	})
+}
 
-	result := DailyBreakdown{
-		DateFrom: dateFrom.Format("2006-01-02"),
-		DateTo:   dateTo.Format("2006-01-02"),
-		Days:     days,
+// ListTopApps returns the ten most used processes in the week from weekStart.
+func ListTopApps(dbpath string, weekStart time.Time) (json.RawMessage, error) {
+	weekEnd := weekStart.AddDate(0, 0, 7)
+	a, err := loadActivity(dbpath, weekStart, weekEnd)
+	if err != nil {
+		return nil, err
+	}
+	totals := map[string]time.Duration{}
+	for _, f := range a.focus {
+		if d := a.worked(f, weekStart, weekEnd); d > 0 {
+			totals[f.process] += d
+		}
+	}
+	result := []TopApp{}
+	for _, proc := range byDuration(totals) {
+		if len(result) == 10 {
+			break
+		}
+		result = append(result, TopApp{ProcessName: proc, TotalMinutes: minutes(totals[proc])})
 	}
 	return json.Marshal(result)
 }
 
-func round1(f float64) float64 {
-	return math.Round(f*10) / 10
+// GetDailyBreakdown totals each day in [from, to), in from's time zone.
+func GetDailyBreakdown(dbpath string, from, to time.Time) (json.RawMessage, error) {
+	a, err := loadActivity(dbpath, from, to)
+	if err != nil {
+		return nil, err
+	}
+	days := []DayEntry{}
+	for d := from; d.Before(to); d = d.AddDate(0, 0, 1) {
+		s := a.summarize(d, d.AddDate(0, 0, 1))
+		days = append(days, DayEntry{
+			Date:              isoDate(d),
+			Attributed:        s.attributed,
+			Unattributed:      s.unattributed,
+			Meetings:          s.meetings,
+			InactivityMinutes: s.inactivity,
+			TotalMinutes:      s.total,
+		})
+	}
+	return json.Marshal(DailyBreakdown{DateFrom: isoDate(from), DateTo: lastDay(to), Days: days})
+}
+
+type summary struct {
+	machines     []string
+	attributed   []AttributedProject
+	unattributed []UnattributedApp
+	meetings     []MeetingSummary
+	inactivity   float64
+	total        float64
+}
+
+type group struct {
+	worked    time.Duration
+	sessions  int
+	processes map[string]time.Duration
+	titles    map[string]time.Duration
+}
+
+// summarize totals the part of the activity inside [from, to).
+func (a activity) summarize(from, to time.Time) summary {
+	machines := map[string]time.Duration{}
+	projects, apps, meetings := map[string]*group{}, map[string]*group{}, map[string]*group{}
+	add := func(m map[string]*group, key, process, title string, d time.Duration) {
+		g := m[key]
+		if g == nil {
+			g = &group{processes: map[string]time.Duration{}, titles: map[string]time.Duration{}}
+			m[key] = g
+		}
+		g.worked += d
+		g.sessions++
+		g.processes[process] += d
+		g.titles[title] += d
+	}
+
+	var total, idle time.Duration
+	for _, f := range a.focus {
+		d := a.worked(f, from, to)
+		if d <= 0 {
+			continue
+		}
+		machines[f.host] += d
+		total += d
+		if f.project != "" {
+			add(projects, f.project, f.process, f.title, d)
+		} else {
+			add(apps, f.process, f.process, f.title, d)
+		}
+	}
+	for _, m := range a.meetings {
+		if d := m.within(from, to); d > 0 {
+			add(meetings, m.title, m.process, m.title, d)
+		}
+	}
+	for _, spans := range a.idle {
+		for _, i := range spans {
+			idle += i.within(from, to)
+		}
+	}
+
+	s := summary{
+		machines:     byDuration(machines),
+		attributed:   []AttributedProject{},
+		unattributed: []UnattributedApp{},
+		meetings:     []MeetingSummary{},
+		inactivity:   minutes(idle),
+		// Meetings are also focus sessions, so they are already in the total.
+		total: minutes(total),
+	}
+	sort.Strings(s.machines)
+	for _, k := range groupsByDuration(projects) {
+		g := projects[k]
+		s.attributed = append(s.attributed, AttributedProject{ProjectNumber: k, TotalMinutes: minutes(g.worked),
+			Processes: byDuration(g.processes), SampleTitles: first(byDuration(g.titles), 3)})
+	}
+	for _, k := range groupsByDuration(apps) {
+		g := apps[k]
+		s.unattributed = append(s.unattributed, UnattributedApp{Process: k, TotalMinutes: minutes(g.worked),
+			SampleTitles: first(byDuration(g.titles), 3)})
+	}
+	for _, k := range groupsByDuration(meetings) {
+		g := meetings[k]
+		s.meetings = append(s.meetings, MeetingSummary{Subject: k, TotalMinutes: minutes(g.worked), Sessions: g.sessions})
+	}
+	return s
+}
+
+// byDuration returns the keys, longest first.
+func byDuration(m map[string]time.Duration) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if m[keys[i]] != m[keys[j]] {
+			return m[keys[i]] > m[keys[j]]
+		}
+		return keys[i] < keys[j]
+	})
+	return keys
+}
+
+func groupsByDuration(m map[string]*group) []string {
+	d := make(map[string]time.Duration, len(m))
+	for k, g := range m {
+		d[k] = g.worked
+	}
+	return byDuration(d)
+}
+
+func first(s []string, n int) []string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+func isoDate(t time.Time) string { return t.Format("2006-01-02") }
+
+// lastDay returns the last date before the exclusive end of a range.
+func lastDay(end time.Time) string { return isoDate(end.AddDate(0, 0, -1)) }
+
+func minutes(d time.Duration) float64 { return math.Round(d.Minutes()*10) / 10 }
+
+// CurrentWeekMonday returns local midnight on the Monday of the current week.
+func CurrentWeekMonday() time.Time { return mondayOf(time.Now()) }
+
+func mondayOf(now time.Time) time.Time {
+	sinceMonday := (int(now.Weekday()) + 6) % 7
+	return time.Date(now.Year(), now.Month(), now.Day()-sinceMonday, 0, 0, 0, 0, now.Location())
+}
+
+// ParseWeekStart parses an ISO date as local midnight and checks it is a Monday.
+func ParseWeekStart(s string) (time.Time, error) {
+	t, err := time.ParseInLocation("2006-01-02", s, time.Local)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid date: %w", err)
+	}
+	if t.Weekday() != time.Monday {
+		return time.Time{}, fmt.Errorf("date %s is not a Monday", s)
+	}
+	return t, nil
+}
+
+// ExeDir returns the directory of the running executable.
+func ExeDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "."
+	}
+	return filepath.Dir(exe)
 }
