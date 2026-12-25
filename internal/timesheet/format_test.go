@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vinistoisr/timewarp/internal/db"
 )
 
 func sampleReport() Report {
@@ -27,6 +29,11 @@ func TestFormatTable(t *testing.T) {
 
 func TestGenerate_WarnsWhenRootsUnreadable(t *testing.T) {
 	dir := t.TempDir()
+	tr, err := db.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Close()
 	g := DefaultGenerateOptions()
 	g.ProjectRoot, g.ProposalRoot = `Z:\no\projects`, `Z:\no\proposals`
 	r, err := Generate(dir, t0, t0.Add(24*time.Hour), g)
@@ -38,6 +45,12 @@ func TestGenerate_WarnsWhenRootsUnreadable(t *testing.T) {
 	}
 	if out := FormatTable(r); !strings.Contains(out, `Z:\no\projects`) {
 		t.Errorf("table does not show the warning:\n%s", out)
+	}
+}
+
+func TestGenerate_WrongFolderIsAnError(t *testing.T) {
+	if _, err := Generate(t.TempDir(), t0, t0.Add(24*time.Hour), DefaultGenerateOptions()); err == nil {
+		t.Error("a folder with no database gave an empty timesheet instead of an error")
 	}
 }
 

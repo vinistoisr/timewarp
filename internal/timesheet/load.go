@@ -3,11 +3,7 @@ package timesheet
 import (
 	"database/sql"
 	"fmt"
-	"path/filepath"
-	"strings"
 	"time"
-
-	_ "modernc.org/sqlite"
 
 	"github.com/vinistoisr/timewarp/internal/db"
 )
@@ -31,42 +27,20 @@ type Data struct {
 	Events []db.ClaudeEvent
 }
 
-// ParseDBTime accepts a time.Time or the text forms stored by the Go driver.
-func ParseDBTime(v any) (time.Time, error) {
-	switch t := v.(type) {
-	case time.Time:
-		return t, nil
-	case []byte:
-		v = string(t)
-	}
-	s, ok := v.(string)
-	if !ok {
-		return time.Time{}, fmt.Errorf("unsupported time value %T", v)
-	}
-	for _, layout := range []string{"2006-01-02 15:04:05.999999999 -0700 MST", time.RFC3339Nano, "2006-01-02 15:04:05"} {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t, nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("unparseable time %q", s)
-}
-
 // Load reads focus events, inactivity periods and Claude events overlapping
 // [from, to) from every timewarp-*.db in dbpath, skipping *.bak* files.
 func Load(dbpath string, from, to time.Time) (Data, error) {
-	matches, err := filepath.Glob(filepath.Join(dbpath, "timewarp-*.db"))
+	files, err := db.Files(dbpath)
 	if err != nil {
 		return Data{}, err
 	}
+	if len(files) == 0 {
+		return Data{}, fmt.Errorf("no timewarp-*.db files found in %s", dbpath)
+	}
 	var d Data
-	// Stored text sorts chronologically in UTC; pad by a day and filter exactly below.
-	lo := from.UTC().AddDate(0, 0, -1).Format("2006-01-02")
-	hi := to.UTC().AddDate(0, 0, 1).Format("2006-01-02")
-	for _, m := range matches {
-		if strings.Contains(strings.ToLower(filepath.Base(m)), ".bak") {
-			continue
-		}
-		conn, err := sql.Open("sqlite", "file:"+filepath.ToSlash(m)+"?mode=ro&_pragma=busy_timeout(5000)")
+	lo, hi := db.PaddedRange(from, to)
+	for _, m := range files {
+		conn, err := db.OpenReadOnly(m)
 		if err != nil {
 			return Data{}, fmt.Errorf("open %s: %w", m, err)
 		}
@@ -104,6 +78,9 @@ func loadOne(conn *sql.DB, lo, hi string, from, to time.Time, d *Data) error {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 
 	rows, err = conn.Query(`SELECT hostname, started_at, ended_at FROM inactivity_periods
 		WHERE started_at >= ? AND started_at < ?`, lo, hi)
@@ -125,9 +102,14 @@ func loadOne(conn *sql.DB, lo, hi string, from, to time.Time, d *Data) error {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 
 	var hasTable int
-	conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='claude_events'`).Scan(&hasTable)
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='claude_events'`).Scan(&hasTable); err != nil {
+		return err
+	}
 	if hasTable == 0 {
 		return nil
 	}
@@ -148,7 +130,7 @@ func loadOne(conn *sql.DB, lo, hi string, from, to time.Time, d *Data) error {
 			&ev.Event, &ev.RefKind, &ev.RefNumber, &ev.RefSource); err != nil {
 			return err
 		}
-		if ev.TS, err = ParseDBTime(ts); err != nil {
+		if ev.TS, err = db.ParseTime(ts); err != nil {
 			continue
 		}
 		d.Events = append(d.Events, ev)
@@ -157,11 +139,11 @@ func loadOne(conn *sql.DB, lo, hi string, from, to time.Time, d *Data) error {
 }
 
 func parseSpan(s, e any) (Interval, error) {
-	start, err := ParseDBTime(s)
+	start, err := db.ParseTime(s)
 	if err != nil {
 		return Interval{}, err
 	}
-	end, err := ParseDBTime(e)
+	end, err := db.ParseTime(e)
 	if err != nil {
 		return Interval{}, err
 	}

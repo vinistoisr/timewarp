@@ -65,7 +65,11 @@ func Attribute(d Data, f Folders, o Options) ([]Assignment, []Interval) {
 	var out []Assignment
 	var clock []Interval
 	for _, fc := range d.Focus {
-		for _, piece := range Subtract([]Interval{fc.Interval}, idleByHost[fc.Host]) {
+		away := idleByHost[fc.Host]
+		if db.IsMeetingWindow(fc.Process, fc.Title) {
+			away = nil // people listen without touching the mouse
+		}
+		for _, piece := range Subtract([]Interval{fc.Interval}, away) {
 			clock = append(clock, piece)
 			if claudewin.IsClaudeProcess(fc.Process) {
 				out = append(out, assignClaudeFocus(fc, piece, byHost[fc.Host], o)...)

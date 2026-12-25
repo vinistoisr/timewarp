@@ -17,11 +17,11 @@ func TestParseDBTime(t *testing.T) {
 		"2026-05-02 00:02:41.207 +0000 UTC",
 		"2026-09-30T20:36:25Z",
 	} {
-		if _, err := ParseDBTime(s); err != nil {
-			t.Errorf("ParseDBTime(%q): %v", s, err)
+		if _, err := db.ParseTime(s); err != nil {
+			t.Errorf("db.ParseTime(%q): %v", s, err)
 		}
 	}
-	if _, err := ParseDBTime(time.Now()); err != nil {
+	if _, err := db.ParseTime(time.Now()); err != nil {
 		t.Errorf("time.Time value: %v", err)
 	}
 }

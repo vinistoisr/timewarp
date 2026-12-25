@@ -31,7 +31,7 @@ func Run(dbpath string, cb Callbacks) {
 	systray.Run(func() {
 		systray.SetIcon(IconActive())
 		systray.SetTitle("Timewarp")
-		systray.SetTooltip("Timewarp — Tracking Time")
+		systray.SetTooltip("Timewarp: Tracking Time")
 
 		mStatus := systray.AddMenuItem("Timewarp is running", "")
 		mStatus.Disable()
@@ -90,7 +90,7 @@ func Run(dbpath string, cb Callbacks) {
 						mPause.SetTitle("Stop Tracking")
 						mStatus.SetTitle("Timewarp is running")
 						systray.SetIcon(IconActive())
-						systray.SetTooltip("Timewarp — Tracking Time")
+						systray.SetTooltip("Timewarp: Tracking Time")
 						if cb.OnResume != nil {
 							cb.OnResume()
 						}
@@ -99,7 +99,7 @@ func Run(dbpath string, cb Callbacks) {
 						mPause.SetTitle("Start Tracking")
 						mStatus.SetTitle("Timewarp is paused")
 						systray.SetIcon(IconPaused())
-						systray.SetTooltip("Timewarp — Paused")
+						systray.SetTooltip("Timewarp: Paused")
 						if cb.OnPause != nil {
 							cb.OnPause()
 						}

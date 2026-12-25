@@ -41,12 +41,17 @@ const WelcomeText = "Timewarp helps you fill in your timesheet.\r\n\r\n" +
 	"Everything stays in one file on your computer, in a folder you pick next. " +
 	"Timewarp does not send it to anyone. If you pick a OneDrive folder, " +
 	"OneDrive backs it up like any other file you keep there.\r\n\r\n" +
-	"When you run /timesheet, Claude reads this file to suggest your hours.\r\n\r\n" +
-	"To pause or quit, right-click the purple clock icon near the Windows clock."
+	"If you connect Claude or another AI app and ask about your time, the app reads " +
+	"window titles and project numbers from this file and sends them to its AI provider.\r\n\r\n" +
+	"To pause, right-click the purple clock icon near the Windows clock."
 
-// AutoStartText asks whether to register the per-user startup task.
-const AutoStartText = "Start Timewarp each time you sign in to Windows?\r\n\r\n" +
-	"No administrator rights are needed. To remove it later, run: timewarp.exe -uninstall"
+// AutoStartText asks before running -install. It lists everything -install changes.
+const AutoStartText = "Set up Timewarp to run automatically?\r\n\r\n" +
+	"Yes will:\r\n" +
+	"• start Timewarp when you sign in to Windows, and again within 5 minutes if it stops or you quit it\r\n" +
+	"• add Timewarp to Claude Code's settings, so it records which project each session works on\r\n" +
+	"• let Claude Code read your Timewarp data when you ask about your time\r\n\r\n" +
+	"No administrator rights are needed. To undo all of this, run: timewarp.exe -uninstall"
 
 // HasExistingDB checks if any timewarp-*.db files exist in the given directory.
 func HasExistingDB(dir string) bool {

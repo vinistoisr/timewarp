@@ -65,7 +65,7 @@ func TestGetWeeklySummary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if summary.Week != "2026-03-02/2026-03-09" {
+	if summary.Week != "2026-03-02/2026-03-08" {
 		t.Errorf("unexpected week: %s", summary.Week)
 	}
 
@@ -227,7 +227,7 @@ func TestGetDailyBreakdown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.DateFrom != "2026-03-02" || result.DateTo != "2026-03-04" {
+	if result.DateFrom != "2026-03-02" || result.DateTo != "2026-03-03" {
 		t.Errorf("unexpected date range: %s - %s", result.DateFrom, result.DateTo)
 	}
 

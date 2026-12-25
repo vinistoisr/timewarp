@@ -3,6 +3,7 @@ package windowinfo
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -21,6 +22,8 @@ var (
 	psapi                   = syscall.NewLazyDLL("psapi.dll")
 	procGetForegroundWindow = user32.NewProc("GetForegroundWindow")
 	procGetWindowTextW      = user32.NewProc("GetWindowTextW")
+	procGetAncestor         = user32.NewProc("GetAncestor")
+	procGetWindowLongW      = user32.NewProc("GetWindowLongW")
 	procGetModuleBaseNameW  = psapi.NewProc("GetModuleBaseNameW")
 	openProcess             = kernel32.NewProc("OpenProcess")
 	closeHandle             = kernel32.NewProc("CloseHandle")
@@ -53,7 +56,7 @@ func GetActiveWindowInfo(focusChangeCounter prometheus.CounterVec) (ActiveWindow
 		return ActiveWindowInfo{}, fmt.Errorf("could not get foreground window")
 	}
 
-	title := getWindowText(hwnd)
+	title := documentTitle(hwnd)
 
 	var processID uint32
 	if _, err := windows.GetWindowThreadProcessId(hwnd, &processID); err != nil {
@@ -89,6 +92,37 @@ func getForegroundWindow() windows.HWND {
 	return windows.HWND(ret)
 }
 
+// documentTitle returns the title to record for a window. A dialog such as
+// Plot or Save As does not name the drawing it belongs to, so its time is
+// recorded under the title of the main window that owns it.
+func documentTitle(hwnd windows.HWND) string {
+	title := getWindowText(hwnd)
+	const gaRootOwner = 3
+	r, _, _ := procGetAncestor.Call(uintptr(hwnd), gaRootOwner)
+	owner := windows.HWND(r)
+	if owner == 0 || owner == hwnd || !windows.IsWindowVisible(owner) {
+		return title
+	}
+	// Owned windows that can be maximised are document windows of their own,
+	// for example a drawing dragged out of the main AutoCAD window.
+	const wsMaximizeBox = 0x00010000
+	gwlStyle := int32(-16)
+	style, _, _ := procGetWindowLongW.Call(uintptr(hwnd), uintptr(gwlStyle))
+	if style&wsMaximizeBox != 0 {
+		return title
+	}
+	var pid, ownerPID uint32
+	windows.GetWindowThreadProcessId(hwnd, &pid)
+	windows.GetWindowThreadProcessId(owner, &ownerPID)
+	if pid != ownerPID {
+		return title
+	}
+	if t := getWindowText(owner); t != "" {
+		return t
+	}
+	return title
+}
+
 func getWindowText(hwnd windows.HWND) string {
 	const maxChars = 256
 	text := make([]uint16, maxChars)
@@ -108,7 +142,7 @@ func getProcessName(processID uint32) string {
 	desiredAccess := uint32(0x0400 | 0x0010)
 	handle, _, _ := openProcess.Call(uintptr(desiredAccess), 0, uintptr(processID))
 	if handle == 0 {
-		return ""
+		return elevatedProcessName(processID)
 	}
 	defer closeHandle.Call(handle)
 
@@ -124,6 +158,22 @@ func getProcessName(processID uint32) string {
 		return ""
 	}
 	return windows.UTF16ToString(processName[:])
+}
+
+// elevatedProcessName names a process running as administrator, which denies
+// the access getProcessName asks for first.
+func elevatedProcessName(processID uint32) string {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, processID)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &n); err != nil {
+		return ""
+	}
+	return filepath.Base(windows.UTF16ToString(buf[:n]))
 }
 
 func ExtractMeetingSubject(title string) string {
@@ -193,7 +243,8 @@ func ProcessWindowInfo(inactivityThreshold uint64, privateMode bool, debugMode b
 	if shouldIncrementCounter {
 		inactivityMetric.WithLabelValues(windowInfo.Hostname, windowInfo.Username).Inc()
 		if tracker != nil {
-			tracker.RecordInactivityStart(now)
+			// Idle time starts at the last input, not when the threshold is reached.
+			tracker.RecordInactivityStart(now.Add(-inactivityTime))
 		}
 	} else if tracker != nil {
 		tracker.RecordInactivityEnd(windowInfo.Hostname, windowInfo.Username, now)

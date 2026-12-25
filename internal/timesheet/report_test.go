@@ -45,3 +45,11 @@ func TestBuildReport_Sections(t *testing.T) {
 		t.Errorf("unassigned=%d other=%d", len(r.Unassigned), len(r.Other))
 	}
 }
+
+func TestBuildReport_ToIsTheLastDayIncluded(t *testing.T) {
+	from := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	r := BuildReport(nil, nil, Folders{}, time.UTC, from, from.AddDate(0, 0, 5))
+	if r.From != "2026-03-02" || r.To != "2026-03-06" {
+		t.Errorf("range %s to %s, want 2026-03-02 to 2026-03-06", r.From, r.To)
+	}
+}

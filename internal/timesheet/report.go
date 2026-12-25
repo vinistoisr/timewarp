@@ -24,7 +24,7 @@ type Day struct {
 	ClockHours   float64 `json:"clock_hours"`
 }
 
-// Report is the timesheet for a date range.
+// Report is the timesheet for a date range. From and To are both included.
 type Report struct {
 	From       string `json:"from"`
 	To         string `json:"to"`
@@ -76,7 +76,7 @@ func BuildReport(asg []Assignment, clock []Interval, f Folders, loc *time.Locati
 		}
 	}
 
-	r := Report{From: from.In(loc).Format("2006-01-02"), To: to.In(loc).Format("2006-01-02")}
+	r := Report{From: from.In(loc).Format("2006-01-02"), To: to.In(loc).AddDate(0, 0, -1).Format("2006-01-02")}
 	days := map[string]*Day{}
 	dayOf := func(date string) *Day {
 		if days[date] == nil {
