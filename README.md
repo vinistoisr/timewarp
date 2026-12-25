@@ -4,7 +4,7 @@
 
 **Timewarp helps you fill out your timesheets without having to keep track yourself.**
 
-It runs quietly on your Windows PC and watches which window is in front — that's it. It notes the app name and window title (like `25-125_SLD-E101.dwg - AutoCAD`) and saves it to a local SQLite database on your computer. Nothing is uploaded or shared — **you control the data**, and it never leaves your machine unless you choose to sync it (e.g. via OneDrive). This is not a corporate monitoring tool. It's a personal utility that works for you.
+It runs quietly on your Windows PC and watches which window is in front. It notes the app name and window title (like `25-125_SLD-E101.dwg - AutoCAD`) and saves it to a local SQLite database on your computer. Timewarp itself does not upload anything, and **you control the data**. It leaves your machine only if you sync the folder (e.g. via OneDrive) or ask an AI app about it: the app then sends the window titles, project numbers and times it reads to its AI provider. If your window titles contain confidential client names, check that provider's data policy first. This is not a corporate monitoring tool. It's a personal utility that works for you.
 
 When it's time to fill out your timecard, you open your AI assistant and ask in plain English:
 
@@ -12,7 +12,7 @@ When it's time to fill out your timecard, you open your AI assistant and ask in 
 
 It reads your local data and tells you: "You spent 4 hours in AutoCAD on project 25-125, 1 hour in a design review meeting, 30 minutes on emails..." — and you copy that into your timesheet. Done.
 
-**How it works under the hood:** Every second, Timewarp checks which window is active using the Windows API. It groups those seconds into sessions (ignoring brief alt-tabs), extracts project numbers from file names when possible, and stores everything in a local SQLite database. Your AI assistant accesses this database through a local [MCP](https://modelcontextprotocol.io/) connection — the same way it accesses files on your computer — and can answer questions about your work history.
+**How it works under the hood:** Every second, Timewarp checks which window is active using the Windows API. It groups those seconds into sessions, one per document (ignoring brief alt-tabs), extracts project numbers from file names when possible, and stores everything in a local SQLite database. Your AI assistant accesses this database through a local [MCP](https://modelcontextprotocol.io/) connection, the same way it accesses files on your computer, and can answer questions about your work history.
 
 **Compatible with any MCP-enabled AI app**, including Claude Desktop, ChatGPT Desktop, and others that support the Model Context Protocol.
 
@@ -22,7 +22,7 @@ It reads your local data and tells you: "You spent 4 hours in AutoCAD on project
 
 ![Timewarp Architecture](diagram.jpg)
 
-> **Everything stays on your machine.** The MCP server is a local process that communicates with your AI app over stdin/stdout — it does not open any network ports or send data anywhere.
+> **The database stays on your machine.** The MCP server is a local process that talks to your AI app over stdin/stdout. It opens no network ports. What it returns becomes part of your AI conversation, so it goes to your AI provider like anything else you type there.
 
 ---
 
@@ -36,10 +36,10 @@ Download `timewarp.exe` from the [latest release](https://github.com/vinistoisr/
 
 On the first launch, Timewarp walks you through setup automatically:
 
-1. **Choose a data folder** — A dialog explains your options and opens a folder picker. Pick a folder inside OneDrive if you use multiple computers (each PC saves its own file, no sync conflicts), or any local folder if you only use one machine.
-2. **Start at login** — Timewarp asks if you want it to run automatically when you log in. If you click Yes, it runs `timewarp.exe -install` for your account (see below). No administrator rights are needed.
+1. **Choose a data folder.** A dialog explains your options and opens a folder picker. Pick a folder inside OneDrive if you use multiple computers (each PC saves its own file, no sync conflicts), or any local folder if you only use one machine.
+2. **Run automatically.** Timewarp asks if you want it to run automatically. If you click Yes, it runs `timewarp.exe -install` for your account: it creates a startup task, adds hooks to Claude Code's settings and registers its MCP server with Claude Code (see below). No administrator rights are needed, and `timewarp.exe -uninstall` undoes it.
 
-After setup, a small purple clock icon appears in your system tray — Timewarp is now tracking.
+After setup, a small purple clock icon appears in your system tray. Timewarp is now tracking.
 
 ### Install on a PC from the command line
 
@@ -115,13 +115,13 @@ Right-click the tray icon to access these options:
 | Menu Item | What it does |
 |-----------|-------------|
 | **Stop Tracking / Start Tracking** | Pause and resume tracking. The icon turns grey when paused. |
-| **Inactivity Threshold** | How long you must be idle before time stops counting (30s, 1m, 2m, 5m, 10m). Default: 1 minute. |
+| **Inactivity Threshold** | How long you must be idle before an idle period is recorded (30s, 1m, 2m, 5m, 10m). Default: 1 minute. Hours leave out idle periods of 10 minutes or more; shorter ones still count as work. |
 | **Enable Prometheus Endpoint** | Toggle the Prometheus metrics HTTP server on/off (off by default). |
 | **Open DB Folder** | Opens your database folder in Explorer. |
 | **Set DB Folder...** | Pick a new folder for the database. Takes effect immediately. |
 | **Connect to Claude Desktop** | Automatically adds Timewarp to Claude Desktop's config. Shows a checkmark when connected. |
 | **Copy MCP Config** | Copies MCP server config JSON to your clipboard (for ChatGPT Desktop or other MCP apps). |
-| **Quit** | Stops Timewarp. |
+| **Quit** | Stops Timewarp. If it is set to run automatically, it starts again within 5 minutes; use **Stop Tracking** to pause it, or `-uninstall` to remove it. |
 
 ---
 
@@ -132,9 +132,12 @@ These are the tools your AI app can call to query your data:
 | Tool | Description |
 |------|-------------|
 | `get_weekly_summary` | Attributed project time, unattributed app time, meetings, and inactivity for a week. |
-| `get_daily_breakdown` | Same data broken down by day — ideal for filling out daily timecards or QuickBooks Time. |
+| `get_daily_breakdown` | Same data broken down by local day, for filling out daily timecards or QuickBooks Time. |
 | `get_focus_time` | Total focused minutes for a specific process across a date range. |
 | `list_top_apps` | Top 10 processes by focused time for a week. |
+| `get_timesheet` | Hours per billing code per day, rounded to 0.5 h (see [Timesheets](#timesheets)). |
+
+Start and end dates are both included. Meetings are also part of project or app time, so do not add them again.
 
 ### Example: Weekly Summary
 
@@ -170,10 +173,13 @@ Your AI app calls `get_weekly_summary` and receives:
 
 Timewarp doesn't just record every second individually. It stitches activity into sessions:
 
-- **Gaps under 30 seconds** in the same app are bridged (you alt-tabbed to copy something and came back)
-- **Sessions under 10 seconds** are discarded (you accidentally clicked the wrong window)
+- **Each document gets its own session.** Switching from one drawing or workbook to another in the same app starts a new session, so the time goes to the right project
+- **Unsaved markers, unread counts, percentages and call timers** in a title do not start a new session
+- **Dialogs** such as Plot or Save As count toward the document they belong to
+- **Looking at another window for under 10 seconds** does not interrupt a session, and that window gets no session of its own
+- **Open sessions are saved every 5 minutes**, so a shutdown loses at most the last few minutes
 - **Project numbers** are extracted from window titles using the pattern `YY-NNN` (e.g. `25-125` from `25-125_SLD-E101.dwg`)
-- **Meetings** are detected from Teams/Zoom/Webex window titles
+- **Meetings** are detected from Teams and Zoom windows with "Meeting" in the title
 - **Suppressed processes** like `mstsc.exe` (Remote Desktop), `LockApp.exe`, and `ShellExperienceHost.exe` are never recorded
 
 ---
@@ -184,11 +190,18 @@ Timewarp doesn't just record every second individually. It stitches activity int
 |------|-------------|---------|
 | `-dbpath` | Directory for database files | Same directory as executable |
 | `-mcp` | Run as MCP stdio server (used by AI desktop apps) | `false` |
-| `-install` | Create a Windows startup scheduled task | |
-| `-uninstall` | Remove the startup scheduled task | |
+| `-install` | Create the startup task, add Claude Code hooks and register the MCP server | |
+| `-uninstall` | Undo `-install` | |
+| `-timesheet` | Print hours per billing code per day | |
+| `-from`, `-to` | Timesheet dates, `YYYY-MM-DD`, both included | Monday this week, today |
+| `-csv` | Also write the timesheet to this file | |
+| `-idle` | Timesheet: idle minutes that count as time away | `10` |
+| `-projectroot`, `-proposalroot` | Timesheet: project and proposal folders | `S:\PROJECT`, `S:\Proposals` |
+| `-claudebackfill` | Import existing Claude Code sessions | |
+| `-claudehook` | Used by the Claude Code hooks | |
 | `-silent` | Run without system tray icon | `false` |
 | `-inactivityThreshold` | Inactivity threshold in seconds | `60` |
-| `-interface` | Network interface for Prometheus | All interfaces |
+| `-interface` | Address the Prometheus endpoint listens on. `0.0.0.0` lets other computers read it | `127.0.0.1` |
 | `-port` | Prometheus metrics port | `9183` |
 | `-private` | Replace window titles with process names in metrics | `false` |
 | `-debug` | Print debug output to console | `false` |
@@ -197,7 +210,7 @@ Timewarp doesn't just record every second individually. It stitches activity int
 
 ## Prometheus Metrics (Optional)
 
-Timewarp can expose a Prometheus endpoint for real-time dashboarding. It is **off by default** — enable it from the tray menu or by toggling it on.
+Timewarp can expose a Prometheus endpoint for real-time dashboarding. It is **off by default**; enable it from the tray menu. It includes window titles, so by default only this PC can read it.
 
 Endpoint: `http://localhost:9183/metrics`
 

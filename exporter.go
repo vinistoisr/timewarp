@@ -122,13 +122,16 @@ func init() {
 		inactivityThresholdSec = 60 // default threshold of 60 seconds
 	}
 	listenInterface = os.Getenv("LISTEN_INTERFACE")
+	if listenInterface == "" {
+		listenInterface = "127.0.0.1" // the metrics include window titles
+	}
 	privateMode = os.Getenv("PRIVATE_MODE") == "true"
 	debugMode = os.Getenv("DEBUG_MODE") == "true"
 	listenPort = 9183 // default port
 
 	// Register command-line flags (parsed in main)
 	flag.Uint64Var(&inactivityThresholdSec, "inactivityThreshold", inactivityThresholdSec, "The inactivity threshold in seconds")
-	flag.StringVar(&listenInterface, "interface", listenInterface, "The interface to listen on (default is all interfaces)")
+	flag.StringVar(&listenInterface, "interface", listenInterface, "The address the metrics endpoint listens on (0.0.0.0 for all interfaces)")
 	flag.IntVar(&listenPort, "port", listenPort, "The port to listen on (default is 9183)")
 	flag.BoolVar(&privateMode, "private", privateMode, "When true, the window title will be replaced with the process name for increased privacy")
 	flag.BoolVar(&debugMode, "debug", debugMode, "When true, output all values to the console")
@@ -271,7 +274,7 @@ func runExporter(ctx context.Context) {
 	log.Printf("Private Mode: %v", privateMode)
 	log.Printf("Debug Mode: %v", debugMode)
 
-	// Initialize metrics registry (but don't start the server — user toggles it via tray)
+	// Initialize metrics registry (but don't start the server; the user toggles it via tray)
 	promMu.Lock()
 	if promReg == nil {
 		promReg = setupMetrics()
@@ -303,10 +306,6 @@ func runExporter(ctx context.Context) {
 	}
 }
 
-// acquireSingleInstanceLock creates a named session-local mutex so only one
-// tracker instance runs per login session. Returns false if another instance
-// already holds it. The handle is intentionally never closed — it must live
-// for the life of the process.
 // attachParentConsole routes stdout/stderr to the terminal that launched a
 // GUI-subsystem exe. Output that is already redirected (pipe or file) is left alone.
 func attachParentConsole() {
@@ -322,6 +321,10 @@ func attachParentConsole() {
 	}
 }
 
+// acquireSingleInstanceLock creates a named session-local mutex so only one
+// tracker instance runs per login session. Returns false if another instance
+// already holds it. The handle is never closed: it must live for the life of
+// the process.
 func acquireSingleInstanceLock() bool {
 	name, _ := windows.UTF16PtrFromString("TimewarpTrackerSingleInstance")
 	handle, err := windows.CreateMutex(nil, false, name)
