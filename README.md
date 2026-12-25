@@ -10,7 +10,7 @@ When it's time to fill out your timecard, you open your AI assistant and ask in 
 
 > *"What did I work on this week?"*
 
-It reads your local data and tells you: "You spent 4 hours in AutoCAD on project 25-125, 1 hour in a design review meeting, 30 minutes on emails..." — and you copy that into your timesheet. Done.
+It reads your local data and tells you: "You spent 4 hours in AutoCAD on project 25-125, 1 hour in a design review meeting, 30 minutes on emails..." You copy that into your timesheet. Done.
 
 **How it works under the hood:** Every second, Timewarp checks which window is active using the Windows API. It groups those seconds into sessions, one per document (ignoring brief alt-tabs), extracts project numbers from file names when possible, and stores everything in a local SQLite database. Your AI assistant accesses this database through a local [MCP](https://modelcontextprotocol.io/) connection, the same way it accesses files on your computer, and can answer questions about your work history.
 
@@ -66,7 +66,7 @@ Hours per billing code per day from every PC's database in the folder. Claude Co
 
 Right-click the tray icon and click **Connect to Claude Desktop**. Timewarp automatically finds your Claude Desktop config file and adds itself. Restart Claude Desktop and you're done.
 
-> **Using ChatGPT Desktop or another MCP-compatible app?** Click **Copy MCP Config** instead — this copies the JSON to your clipboard so you can paste it into your app's config file manually. The MCP server config looks like this:
+> **Using ChatGPT Desktop or another MCP-compatible app?** Click **Copy MCP Config** instead. This copies the JSON to your clipboard so you can paste it into your app's config file manually. The MCP server config looks like this:
 >
 > ```json
 > {
@@ -102,9 +102,9 @@ Once Timewarp is running and connected, just ask in plain English. Here are some
 | Generate a timesheet narrative | *"Write a timesheet entry for this week, grouped by project number"* |
 | Check meeting time | *"How many hours of meetings did I have this week?"* |
 | Compare weeks | *"Compare my project time this week vs last week"* |
-| Catch untracked time | *"I was on site Monday with no laptop — can you show me Tuesday through Friday only?"* |
+| Catch untracked time | *"I was on site Monday with no laptop. Can you show me Tuesday through Friday only?"* |
 
-Your AI app will call the appropriate Timewarp tools automatically. You don't need to know the tool names or syntax — just describe what you need.
+Your AI app will call the appropriate Timewarp tools automatically. You don't need to know the tool names or syntax. Just describe what you need.
 
 ---
 
