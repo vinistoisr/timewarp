@@ -3,6 +3,7 @@ package claude
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -51,5 +52,34 @@ func TestRunHook_SettingsMistakeKeepsTheEvent(t *testing.T) {
 	conn.QueryRow(`SELECT ref_number FROM claude_events`).Scan(&ref)
 	if ref != "Acme" {
 		t.Errorf("recorded project %q, want Acme", ref)
+	}
+}
+
+func TestBackfill_FindsProjectListedLater(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(root, "s.jsonl"), []byte(
+		`{"type":"user","sessionId":"s","timestamp":"2026-03-02T20:00:00Z","message":{"content":"size the acme feeder"}}`+"\n"+
+			`{"type":"assistant","sessionId":"s","timestamp":"2026-03-02T20:05:00Z","message":{"content":[{"type":"text","text":"ok"}]}}`+"\n"), 0o644)
+	count := func() (n int) {
+		files, _ := db.Files(dir)
+		conn, err := db.OpenReadOnly(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.QueryRow(`SELECT COUNT(*) FROM claude_events WHERE ref_kind = 'project' AND ref_number = 'Acme'`).Scan(&n)
+		return n
+	}
+	for _, c := range []struct {
+		text string
+		want int
+	}{{"[projects]\nOther job\n", 0}, {"[projects]\nOther job\nAcme\n", 1}, {"[projects]\nOther job\nAcme\n", 1}} {
+		os.WriteFile(settings.Path(dir), []byte(c.text), 0o644)
+		if _, _, err := Backfill(root, dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := count(); got != c.want {
+			t.Errorf("%q: %d Acme events, want %d", c.text, got, c.want)
+		}
 	}
 }

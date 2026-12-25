@@ -34,3 +34,13 @@ func TestTaskXML(t *testing.T) {
 		t.Error("XML special characters must be escaped")
 	}
 }
+
+func TestCommandFromXML(t *testing.T) {
+	exe := `C:\Tools & More\timewarp.exe`
+	if got := commandFromXML(TaskXML(`PC\vincent`, exe, `D:\data`)); got != exe {
+		t.Errorf("got %q, want %q", got, exe)
+	}
+	if got := commandFromXML("ERROR: no such task"); got != "" {
+		t.Errorf("got %q, want empty", got)
+	}
+}

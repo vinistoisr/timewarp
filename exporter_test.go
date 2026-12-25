@@ -13,22 +13,27 @@ import (
 )
 
 // sandbox keeps a test away from the real settings, startup task and Claude config.
-func sandbox(t *testing.T, hasTask bool, installErr error) (installs *[]string) {
+func sandbox(t *testing.T, autoStart string) (installs *[]string) {
 	t.Helper()
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	t.Setenv("APPDATA", t.TempDir())
 	installs = &[]string{}
-	oldInstalled, oldReinstall, oldPath := installed, reinstall, dbpath
-	installed = func() bool { return hasTask }
-	reinstall = func() error { *installs = append(*installs, dataDir()); return installErr }
+	oldInstalled, oldReinstall, oldPath := installedExe, reinstall, dbpath
+	installedExe = func() string { return autoStart }
+	reinstall = func() (error, error) { *installs = append(*installs, dataDir()); return nil, nil }
 	t.Cleanup(func() {
 		if tr := getTracker(); tr != nil {
 			tr.Close()
 		}
 		setTracker(nil)
-		installed, reinstall, dbpath = oldInstalled, oldReinstall, oldPath
+		installedExe, reinstall, dbpath = oldInstalled, oldReinstall, oldPath
 	})
 	return installs
+}
+
+func thisExe() string {
+	exe, _ := os.Executable()
+	return exe
 }
 
 func start(t *testing.T, dir string) {
@@ -42,7 +47,7 @@ func start(t *testing.T, dir string) {
 }
 
 func TestChangeDataDir(t *testing.T) {
-	installs := sandbox(t, true, nil)
+	installs := sandbox(t, thisExe())
 	from, to := t.TempDir(), t.TempDir()
 	start(t, from)
 	os.WriteFile(settings.Path(from), []byte("[projects]\nAcme\n"), 0o644)
@@ -73,7 +78,7 @@ func TestChangeDataDir(t *testing.T) {
 }
 
 func TestChangeDataDir_BadFolderChangesNothing(t *testing.T) {
-	installs := sandbox(t, true, nil)
+	installs := sandbox(t, thisExe())
 	from := t.TempDir()
 	start(t, from)
 	before := getTracker()
@@ -84,7 +89,7 @@ func TestChangeDataDir_BadFolderChangesNothing(t *testing.T) {
 }
 
 func TestChangeDataDir_Messages(t *testing.T) {
-	installs := sandbox(t, false, nil)
+	installs := sandbox(t, "")
 	from := t.TempDir()
 	start(t, from)
 	if msg := changeDataDir(from + `\`); !strings.Contains(msg, "already") {
@@ -93,15 +98,28 @@ func TestChangeDataDir_Messages(t *testing.T) {
 	if msg := changeDataDir(t.TempDir()); strings.Contains(msg, "Automatic start") || len(*installs) != 0 {
 		t.Errorf("not installed, but: %s", msg)
 	}
-	installed = func() bool { return true }
-	reinstall = func() error { return errors.New("no access") }
-	if msg := changeDataDir(t.TempDir()); !strings.Contains(msg, "still uses the old folder: no access") {
+	installedExe = thisExe
+	reinstall = func() (error, error) { return nil, errors.New("no access") }
+	if msg := changeDataDir(t.TempDir()); !strings.Contains(msg, "may still use the old folder: no access") {
 		t.Errorf("failed install: %s", msg)
+	}
+	reinstall = func() (error, error) { return errors.New("claude is not on PATH"), nil }
+	if msg := changeDataDir(t.TempDir()); !strings.Contains(msg, "Claude Code still reads the old folder: claude is not on PATH") {
+		t.Errorf("MCP server not registered: %s", msg)
+	}
+}
+
+func TestChangeDataDir_TestCopyLeavesTheInstalledOneAlone(t *testing.T) {
+	installs := sandbox(t, `C:\Tools\Timewarp\timewarp.exe`)
+	start(t, t.TempDir())
+	msg := changeDataDir(t.TempDir())
+	if len(*installs) != 0 || !strings.Contains(msg, `C:\Tools\Timewarp\timewarp.exe`) {
+		t.Errorf("installs %v, message:\n%s", *installs, msg)
 	}
 }
 
 func TestCreateSettings_LeavesExistingDataAlone(t *testing.T) {
-	sandbox(t, false, nil)
+	sandbox(t, "")
 	used, fresh := t.TempDir(), t.TempDir()
 	start(t, used)
 	createSettings(used)

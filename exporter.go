@@ -182,9 +182,13 @@ func createSettings(dir string) (listProjects bool) {
 
 // Replaced in tests, which must not touch the real startup task or Claude Code.
 var (
-	installed = func() bool {
+	// installedExe is the copy of Timewarp that starts automatically, or "".
+	installedExe = func() string {
 		user, err := install.CurrentUser()
-		return err == nil && install.HasTask(user)
+		if err != nil {
+			return ""
+		}
+		return install.TaskExe(user)
 	}
 	reinstall = doInstall
 )
@@ -217,18 +221,27 @@ func changeDataDir(newPath string) string {
 		msg += fmt.Sprintf("\n\nThe choice could not be saved for next time: %v", err)
 	}
 	// The startup task, hooks and MCP server each name the folder.
-	if installed() {
-		if err := reinstall(); err != nil {
-			msg += fmt.Sprintf("\n\nAutomatic start still uses the old folder: %v", err)
+	exe, err := os.Executable()
+	if err != nil {
+		return msg
+	}
+	switch auto := installedExe(); {
+	case auto == "":
+	case !strings.EqualFold(filepath.Clean(auto), filepath.Clean(exe)):
+		// Registering this copy would replace the one the user installed.
+		return msg + "\n\nAutomatic start and Claude Code still use the old folder, because they run another copy of Timewarp:\n" +
+			auto + "\nTo update them, change the folder from that copy."
+	default:
+		if mcpErr, err := reinstall(); err != nil {
+			msg += fmt.Sprintf("\n\nAutomatic start may still use the old folder: %v", err)
+		} else if mcpErr != nil {
+			msg += fmt.Sprintf("\n\nAutomatic start was updated, but Claude Code still reads the old folder: %v", mcpErr)
 		} else {
 			msg += "\n\nAutomatic start and Claude Code were updated. Restart open Claude Code sessions."
 		}
 	}
 	if tray.IsClaudeConnected() {
-		if exe, err := os.Executable(); err == nil {
-			tray.ConnectClaude(exe, newPath)
-			msg += "\n\nClaude Desktop was updated. Restart it to use the new folder."
-		}
+		msg += "\n\nClaude Desktop: " + tray.ConnectClaude(exe, newPath)
 	}
 	return msg
 }
@@ -414,37 +427,39 @@ func acquireSingleInstanceLock() bool {
 	return true
 }
 
-func doInstall() error {
+// doInstall registers this copy of Timewarp for the current user. mcpErr means
+// everything worked except registering the MCP server with Claude Code.
+func doInstall() (mcpErr, err error) {
 	exePath, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("could not determine executable path: %w", err)
+		return nil, fmt.Errorf("could not determine executable path: %w", err)
 	}
 	user, err := install.CurrentUser()
 	if err != nil {
-		return fmt.Errorf("could not determine current user: %w", err)
+		return nil, fmt.Errorf("could not determine current user: %w", err)
 	}
 	path := dataDir()
 	createSettings(path)
 	if err := install.InstallTask(user, exePath, path); err != nil {
-		return err
+		return nil, err
 	}
 	if err := settings.RememberFolder(path); err != nil {
 		fmt.Println("Data folder not remembered:", err)
 	}
 	fmt.Printf("Startup task %s installed for %s.\n", install.TaskName(user), user)
 	if err := install.InstallHooks(exePath, path); err != nil {
-		return fmt.Errorf("Claude Code hooks: %w", err)
+		return nil, fmt.Errorf("Claude Code hooks: %w", err)
 	}
 	fmt.Println("Claude Code hooks added to", install.SettingsPath())
-	if err := install.InstallMCP(exePath, path); err != nil {
-		fmt.Println("MCP server not registered:", err)
+	if mcpErr = install.InstallMCP(exePath, path); mcpErr != nil {
+		fmt.Println("MCP server not registered:", mcpErr)
 	} else {
 		fmt.Println("Timewarp MCP server registered with Claude Code (user scope).")
 	}
 	if install.LegacyTaskPresent() {
 		fmt.Println(`An old "Timewarp" task from a previous install still exists. To remove it, run in an administrator prompt: schtasks /delete /tn Timewarp /f`)
 	}
-	return nil
+	return mcpErr, nil
 }
 
 func doUninstall() error {
@@ -502,7 +517,7 @@ func main() {
 	}
 
 	if installMode {
-		if err := doInstall(); err != nil {
+		if _, err := doInstall(); err != nil {
 			fmt.Fprintf(os.Stderr, "Install error: %v\n", err)
 			os.Exit(1)
 		}

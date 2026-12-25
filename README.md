@@ -70,17 +70,19 @@ Acme Tower = acme, D:\Clients\Acme
 Harbour Centre
 ```
 
-- **Projects:** one per line, then `=` and the text that identifies it, separated by commas. A name on its own line matches that name. Put quotes around text that contains a comma.
+- **Projects:** one per line, then `=` and the text that identifies it, separated by commas. Only the text after `=` is matched, so repeat the name there if it should match too. A name on its own line matches that name. Put quotes around text that contains a comma.
 - **Matching:** whole words, in any mix of capitals, so `acme` does not match "Acmeology". If several projects match, the longest matching text wins.
 - **Number format:** `#` is any digit. Any number in this format counts as a project, listed or not. Use one line per format.
 - **Claude Code:** sessions are matched on your prompts, the working folder, the files used and the session title. File contents are ignored.
 - **Mistakes:** if a line is wrong, reports stop and tell you which line. Recording continues.
 
-Changes apply to window time already recorded. Claude Code sessions keep the projects they were recorded with. After you list a new project, run `timewarp.exe -claudebackfill` to look for it in the sessions Claude Code still has.
+Changes apply to window time already recorded. Claude Code sessions keep the projects they were recorded with. After you list a new project, run `timewarp.exe -claudebackfill` to look for it in the sessions Claude Code still has. If you rename a project, its earlier Claude Code time stays under the old name.
+
+Timewarp v2.5.1 and older ignore this file, so update every PC that shares the folder.
 
 With no settings file, Timewarp uses the Flow rules below. A new data folder gets a starter file on first run.
 
-**Flow rules.** `preset = flow` finds `YY-NNN` project numbers, checks them against the folders `S:\PROJECT\<year>\<number> ...` and `S:\Proposals`, and bills proposals to Admin. Numbers with no folder go to Unassigned. Listed projects work alongside it. If the same layout is on another drive, add `project folder = ` and `proposal folder = ` lines.
+**Flow rules.** `preset = flow` finds `YY-NNN` project numbers, checks them against the folders `S:\PROJECT\<year>\<number> ...` and `S:\Proposals`, and bills proposals to Admin. Numbers with no folder go to Unassigned. Listed projects work alongside it. If the same layout is on another drive, add `project folder = ` and `proposal folder = ` lines. They must start with a drive letter; for a network path use the `-projectroot` and `-proposalroot` flags.
 
 ### Timesheets
 

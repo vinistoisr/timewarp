@@ -110,10 +110,17 @@ func Parse(data []byte) (Rules, error) {
 					continue
 				}
 				r.NumberFormats = append(r.NumberFormats, value)
-			case "project folder":
-				r.ProjectFolder = unquote(value)
-			case "proposal folder":
-				r.ProposalFolder = unquote(value)
+			case "project folder", "proposal folder":
+				folder := unquote(value)
+				if !onDrive(folder) {
+					fail(n, `%s must start with a drive letter, such as S:\Projects; for a network path use the -projectroot and -proposalroot flags`, strings.ToLower(key))
+					continue
+				}
+				if strings.EqualFold(key, "project folder") {
+					r.ProjectFolder = folder
+				} else {
+					r.ProposalFolder = folder
+				}
 			default:
 				fail(n, "unknown option %q", key)
 			}
@@ -196,6 +203,15 @@ func splitList(s string) ([]string, error) {
 
 func unquote(s string) string { return strings.TrimSpace(strings.Trim(s, `"`)) }
 
+// onDrive reports whether path is a full path on a drive letter. The settings
+// file is shared, and Windows signs in to any server it is told to read from,
+// so a network path in the file could send this user's login to a server that
+// someone else chose.
+func onDrive(path string) bool {
+	return len(path) >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/') &&
+		(path[0] >= 'a' && path[0] <= 'z' || path[0] >= 'A' && path[0] <= 'Z')
+}
+
 // decode accepts what Notepad writes: UTF-8 with or without a byte order
 // mark, or UTF-16.
 func decode(b []byte) string {
@@ -218,7 +234,8 @@ const starterText = `# Timewarp settings
 %s
 [projects]
 # One project per line, with the text that identifies it in window titles,
-# folder names and Claude Code prompts. Separate several with commas.
+# folder names and Claude Code prompts. Separate several with commas. Only the
+# text after = is matched, so repeat the name there if it should match too.
 # A name on its own line matches that name. Capital letters do not matter.
 #
 # Acme Tower = acme, P-1042, D:\Clients\Acme

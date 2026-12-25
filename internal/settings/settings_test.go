@@ -64,6 +64,8 @@ func TestListedByFolder(t *testing.T) {
 		`python "D:\\Clients\\Acme\\run.py"`: "Acme Tower",
 		`ls d:/clients/acme`:                 "Acme Tower",
 		`ls D:\Clients\Acme2`:                "",
+		`ls /d/Clients/Acme && pwd`:          "Acme Tower",
+		`ls /d/Clients/Acme2`:                "",
 		`echo "acme sent a letter"`:          "",
 	} {
 		if got := r.ListedByFolder(text); got != want {
@@ -103,6 +105,22 @@ func TestParse_MistakesNameTheLine(t *testing.T) {
 	} {
 		if _, err := Parse([]byte(c.text)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%q: error %v, want %q", c.text, err, c.want)
+		}
+	}
+}
+
+func TestParse_FolderMustBeOnADrive(t *testing.T) {
+	for _, key := range []string{"project folder", "Proposal Folder"} {
+		for _, bad := range []string{`\\server\share`, `//server/share`, `"\\server\share"`, `\\?\UNC\server\share`, `\\.\pipe\x`, `\Jobs`, `Jobs`, `P:Jobs`} {
+			r, err := Parse([]byte("[options]\npreset = flow\n" + key + " = " + bad + "\n"))
+			if err == nil || r.ProjectFolder != "" || r.ProposalFolder != "" {
+				t.Errorf("%s = %s was accepted: %+v", key, bad, r)
+			}
+		}
+		for _, good := range []string{`P:\Jobs`, `p:/Jobs`} {
+			if _, err := Parse([]byte("[options]\npreset = flow\n" + key + " = " + good + "\n")); err != nil {
+				t.Errorf("%s = %s: %v", key, good, err)
+			}
 		}
 	}
 }

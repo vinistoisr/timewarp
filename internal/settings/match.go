@@ -25,6 +25,15 @@ func canonical(s string) string {
 	return b.String()
 }
 
+// gitBash turns d:\clients into \d\clients, the form of /d/Clients in the shell
+// Claude Code often uses. Other text is returned as it is.
+func gitBash(canonical string) string {
+	if len(canonical) > 3 && canonical[1:3] == `:\` {
+		return `\` + canonical[:1] + canonical[2:]
+	}
+	return canonical
+}
+
 func isWord(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) }
 
 // contains reports whether phrase is in text as whole words, so that P-104
@@ -69,7 +78,7 @@ func (r Rules) listed(text string, foldersOnly bool) string {
 			if foldersOnly && !strings.Contains(c, `\`) {
 				continue
 			}
-			if len(c) > length && contains(text, c) {
+			if len(c) > length && (contains(text, c) || contains(text, gitBash(c))) {
 				best, length = p.Name, len(c)
 			}
 		}
