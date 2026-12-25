@@ -135,6 +135,29 @@ func HasTask(user string) bool {
 	return err == nil
 }
 
+// TaskExe returns the program the user's startup task runs, or "" if there is
+// no task.
+func TaskExe(user string) string {
+	out, err := schtasks("/query", "/tn", TaskName(user), "/xml")
+	if err != nil {
+		return ""
+	}
+	return commandFromXML(out)
+}
+
+func commandFromXML(s string) string {
+	_, rest, ok := strings.Cut(s, "<Command>")
+	if !ok {
+		return ""
+	}
+	cmd, _, ok := strings.Cut(rest, "</Command>")
+	if !ok {
+		return ""
+	}
+	cmd = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&quot;", `"`, "&apos;", "'", "&amp;", "&").Replace(cmd)
+	return strings.Trim(strings.TrimSpace(cmd), `"`)
+}
+
 // LegacyTaskPresent reports whether the old shared "\Timewarp" task exists,
 // including when it belongs to another account and cannot be read.
 func LegacyTaskPresent() bool {

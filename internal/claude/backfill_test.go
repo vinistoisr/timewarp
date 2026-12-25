@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vinistoisr/timewarp/internal/settings"
 )
 
 const sampleTranscript = `{"type":"user","sessionId":"s1","timestamp":"2026-09-30T20:00:00.000Z","cwd":"C:\\Users\\vincent","message":{"role":"user","content":"look at project 26-104"}}
@@ -17,7 +19,7 @@ const sampleTranscript = `{"type":"user","sessionId":"s1","timestamp":"2026-09-3
 `
 
 func TestEventsFromTranscript(t *testing.T) {
-	evs, err := EventsFromTranscript(strings.NewReader(sampleTranscript), "DESK63", "vincent")
+	evs, err := EventsFromTranscript(settings.FlowRules(), strings.NewReader(sampleTranscript), "DESK63", "vincent")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +44,7 @@ func TestEventsFromTranscript_SkipsSyntheticPrompts(t *testing.T) {
 {"type":"user","sessionId":"s1","timestamp":"2026-09-30T20:01:00Z","message":{"content":"<task-notification>\nsee S:\\PROJECT\\2026\\26-139 Pender\\x.pdf\n</task-notification>"}}
 {"type":"user","sessionId":"s1","timestamp":"2026-09-30T20:02:00Z","message":{"content":"work on project 26-104"}}
 `
-	evs, err := EventsFromTranscript(strings.NewReader(body), "H", "u")
+	evs, err := EventsFromTranscript(settings.FlowRules(), strings.NewReader(body), "H", "u")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +68,7 @@ func TestEventsFromTranscript_LongLine(t *testing.T) {
 	big := strings.Repeat("x", 2<<20)
 	body := `{"type":"user","sessionId":"s1","timestamp":"2026-09-30T20:00:00Z","message":{"content":"` + big + `"}}` + "\n" +
 		`{"type":"user","sessionId":"s1","timestamp":"2026-09-30T20:05:00Z","message":{"content":"project 26-104"}}` + "\n"
-	evs, err := EventsFromTranscript(strings.NewReader(body), "H", "u")
+	evs, err := EventsFromTranscript(settings.FlowRules(), strings.NewReader(body), "H", "u")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vinistoisr/timewarp/internal/settings"
 )
 
 func TestLastTitle(t *testing.T) {
@@ -27,15 +29,15 @@ func TestBuildEvents(t *testing.T) {
 	ts := time.Date(2026, 9, 30, 20, 0, 0, 0, time.UTC)
 	in := HookInput{SessionID: "s1", HookEventName: "PostToolUse", Cwd: `C:\Users\vincent`,
 		ToolInput: json.RawMessage(`{"file_path":"S:/PROJECT/2026/26-104 CBC/a.xlsx"}`)}
-	evs := BuildEvents(in, ts, "DESK63", "vincent", "My title")
+	evs := BuildEvents(settings.FlowRules(), in, ts, "DESK63", "vincent", "My title")
 	if len(evs) != 1 || evs[0].Event != "tool" || evs[0].RefNumber != "26-104" || evs[0].RefKind != "project" || evs[0].SessionTitle != "My title" {
 		t.Fatalf("unexpected events %+v", evs)
 	}
-	stop := BuildEvents(HookInput{SessionID: "s1", HookEventName: "Stop"}, ts, "H", "u", "")
+	stop := BuildEvents(settings.FlowRules(), HookInput{SessionID: "s1", HookEventName: "Stop"}, ts, "H", "u", "")
 	if len(stop) != 1 || stop[0].Event != "stop" || stop[0].RefKind != "none" {
 		t.Fatalf("stop event %+v", stop)
 	}
-	if got := BuildEvents(HookInput{SessionID: "s1", HookEventName: "Notification"}, ts, "H", "u", ""); got != nil {
+	if got := BuildEvents(settings.FlowRules(), HookInput{SessionID: "s1", HookEventName: "Notification"}, ts, "H", "u", ""); got != nil {
 		t.Fatalf("unknown hook event must produce nothing, got %+v", got)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/vinistoisr/timewarp/internal/settings"
 )
 
 // Files lists the database of every PC in dbpath. Backup copies (names
@@ -110,7 +112,8 @@ func (a activity) worked(f session, from, to time.Time) time.Duration {
 }
 
 // loadActivity reads every PC's database. A file that cannot be read is an
-// error: leaving it out would look like time not worked.
+// error: leaving it out would look like time not worked. Projects come from the
+// settings as they are now, so a change applies to past weeks too.
 func loadActivity(dbpath string, from, to time.Time) (activity, error) {
 	a := activity{idle: map[string][]span{}}
 	files, err := Files(dbpath)
@@ -120,11 +123,18 @@ func loadActivity(dbpath string, from, to time.Time) (activity, error) {
 	if len(files) == 0 {
 		return a, fmt.Errorf("no timewarp-*.db files found in %s", dbpath)
 	}
+	rules, err := settings.Load(dbpath)
+	if err != nil {
+		return a, err
+	}
 	lo, hi := PaddedRange(from, to)
 	for _, file := range files {
 		if err := a.loadFile(file, lo, hi); err != nil {
 			return a, fmt.Errorf("read %s: %w", file, err)
 		}
+	}
+	for i := range a.focus {
+		a.focus[i].project = rules.WindowProject(a.focus[i].title, a.focus[i].project)
 	}
 	for host := range a.idle {
 		a.idle[host] = mergeSpans(a.idle[host])

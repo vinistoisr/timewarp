@@ -17,9 +17,13 @@ func FormatTable(r Report) string {
 	if len(r.Warnings) > 0 {
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "%-10s  %-10s  %6s  %5s  %-40s  %s\n", "date", "code", "raw", "hours", "name", "notes")
+	width := 10 // listed projects have names, which are longer than numbers
 	for _, row := range r.Rows {
-		fmt.Fprintf(&b, "%-10s  %-10s  %6.2f  %5.1f  %-40.40s  %s\n", row.Date, row.Code, row.RawHours, row.Hours, row.Name, strings.Join(row.Notes, "; "))
+		width = max(width, len([]rune(row.Code)))
+	}
+	fmt.Fprintf(&b, "%-10s  %-*s  %6s  %5s  %-40s  %s\n", "date", width, "code", "raw", "hours", "name", "notes")
+	for _, row := range r.Rows {
+		fmt.Fprintf(&b, "%-10s  %-*s  %6.2f  %5.1f  %-40.40s  %s\n", row.Date, width, row.Code, row.RawHours, row.Hours, row.Name, strings.Join(row.Notes, "; "))
 	}
 	b.WriteString("\nPer day:\n")
 	for _, d := range r.Days {

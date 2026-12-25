@@ -19,7 +19,10 @@ type Callbacks struct {
 	OnResume               func()
 	SetInactivityThreshold func(seconds uint64)
 	OnPrometheusToggle     func(enable bool)
-	OnSetDBPath            func(path string)
+	// OnSetDBPath changes the data folder and returns a message for the user.
+	OnSetDBPath func(path string) string
+	// OnEditSettings opens the settings file.
+	OnEditSettings func()
 	// GetMCPConfig returns the MCP JSON config string.
 	GetMCPConfig func() string
 	// GetMCPPaths returns the exe path and db path for MCP config.
@@ -27,7 +30,7 @@ type Callbacks struct {
 }
 
 // Run starts the system tray icon. It blocks until quit.
-func Run(dbpath string, cb Callbacks) {
+func Run(cb Callbacks) {
 	systray.Run(func() {
 		systray.SetIcon(IconActive())
 		systray.SetTitle("Timewarp")
@@ -70,6 +73,7 @@ func Run(dbpath string, cb Callbacks) {
 		systray.AddSeparator()
 
 		mOpenDB := systray.AddMenuItem("Open DB Folder", "Open the database folder in Explorer")
+		mSettings := systray.AddMenuItem("Projects and Settings...", "List your projects and how to recognise them")
 		mSetDB := systray.AddMenuItem("Set DB Folder...", "Choose a folder for database files")
 		systray.AddSeparator()
 		mConnectClaude := systray.AddMenuItem("Connect to Claude Desktop", "Add Timewarp to Claude Desktop's MCP config")
@@ -155,13 +159,17 @@ func Run(dbpath string, cb Callbacks) {
 						}
 					}
 				case <-mOpenDB.ClickedCh:
-					openFolder(dbpath)
+					if cb.GetMCPPaths != nil {
+						_, dir := cb.GetMCPPaths()
+						openFolder(dir)
+					}
 				case <-mSetDB.ClickedCh:
-					if picked := pickFolder(); picked != "" {
-						dbpath = picked
-						if cb.OnSetDBPath != nil {
-							cb.OnSetDBPath(picked)
-						}
+					if picked := pickFolder(); picked != "" && cb.OnSetDBPath != nil {
+						messageBox("Timewarp", cb.OnSetDBPath(picked), mbOK|mbIconInfo)
+					}
+				case <-mSettings.ClickedCh:
+					if cb.OnEditSettings != nil {
+						cb.OnEditSettings()
 					}
 				case <-mQuit.ClickedCh:
 					if cb.OnQuit != nil {
@@ -217,6 +225,14 @@ func pickFolder() string {
 	}
 	result := strings.TrimSpace(string(out))
 	return result
+}
+
+// OpenInNotepad opens a text file for editing.
+func OpenInNotepad(path string) {
+	cmd := exec.Command("notepad.exe", path)
+	if err := cmd.Start(); err == nil {
+		go cmd.Wait()
+	}
 }
 
 func openFolder(path string) {

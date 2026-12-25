@@ -91,7 +91,7 @@ var tools = []toolDef{
 	},
 	{
 		Name:        "get_timesheet",
-		Description: "Hours per billing code per day for QuickBooks Time. Claude sessions are attributed to the project they worked on; parallel work on different projects counts for each; proposals are billed to Admin. Includes unassigned time for manual review.",
+		Description: "Hours per billing code per day for QuickBooks Time. Claude sessions are attributed to the project they worked on; parallel work on different projects counts for each. Projects are recognised by the rules in timewarp-settings.txt in the data folder. Includes unassigned time for manual review; suggest lines for that file when a window title clearly belongs to a project that is not listed.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {

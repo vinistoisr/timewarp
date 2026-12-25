@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"regexp"
 	"sort"
+
+	"github.com/vinistoisr/timewarp/internal/settings"
 )
 
 // Ref is a project or proposal number found in a Claude event.
 type Ref struct {
 	Kind   string // project, proposal, mention
-	Number string
+	Number string // project number, or the name of a listed project
 	Source string // path, prompt, cwd
 }
 
@@ -48,12 +50,52 @@ func Numbers(s string) []string {
 	return out
 }
 
-// ExtractRefs finds project and proposal numbers in a prompt, a tool input
-// and the working directory. Each number appears once, with its strongest kind.
-func ExtractRefs(prompt string, toolInput json.RawMessage, cwd string) []Ref {
+// ExtractRefs finds the projects and proposals named in a prompt, a tool input
+// and the working directory. Each appears once, with its strongest kind.
+func ExtractRefs(rules settings.Rules, prompt string, toolInput json.RawMessage, cwd string) []Ref {
 	var found []Ref
 	add := func(kind, num, src string) { found = append(found, Ref{kind, num, src}) }
 
+	named := func(project, src string) {
+		if project != "" {
+			add("project", project, src)
+		}
+	}
+	either := func(s string) string {
+		if p := rules.Listed(s); p != "" {
+			return p
+		}
+		return rules.Number(s)
+	}
+	for _, p := range toolPaths(toolInput) {
+		named(either(p), "path")
+	}
+	for _, s := range jsonStrings(toolInput) {
+		named(rules.ListedByFolder(s), "path")
+	}
+	named(either(prompt), "prompt")
+	named(either(cwd), "cwd")
+	if rules.Flow {
+		flowRefs(add, prompt, toolInput, cwd)
+	}
+	return strongest(found)
+}
+
+// toolPaths returns the file and folder arguments of a tool call.
+func toolPaths(raw json.RawMessage) []string {
+	var in struct {
+		FilePath     string `json:"file_path"`
+		NotebookPath string `json:"notebook_path"`
+		Path         string `json:"path"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &in) != nil {
+		return nil
+	}
+	return []string{in.FilePath, in.NotebookPath, in.Path}
+}
+
+// flowRefs adds YY-NNN numbers found by Flow Engineering's rules.
+func flowRefs(add func(kind, num, src string), prompt string, toolInput json.RawMessage, cwd string) {
 	pathRefs := func(s, src string) {
 		for _, m := range projPathRe.FindAllStringSubmatch(s, -1) {
 			add("project", m[1], src)
@@ -79,7 +121,10 @@ func ExtractRefs(prompt string, toolInput json.RawMessage, cwd string) []Ref {
 			add("mention", n, "prompt")
 		}
 	}
+}
 
+// strongest keeps one ref per number.
+func strongest(found []Ref) []Ref {
 	// Keep the strongest ref per number; order by strength, then first appearance.
 	best := map[string]int{}
 	var order []string
