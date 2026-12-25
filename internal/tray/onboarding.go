@@ -53,6 +53,18 @@ const AutoStartText = "Set up Timewarp to run automatically?\r\n\r\n" +
 	"• let Claude Code read your Timewarp data when you ask about your time\r\n\r\n" +
 	"No administrator rights are needed. To undo all of this, run: timewarp.exe -uninstall"
 
+// ProjectListText offers to open the starter settings file.
+const ProjectListText = "Do you want to list your projects now?\r\n\r\n" +
+	"Timewarp can credit your time to a project when its name, number or folder is in the window title. " +
+	"Yes opens a text file where you list them, one per line.\r\n\r\n" +
+	"You can do this at any time: right-click the clock icon and choose Projects and Settings. " +
+	"Changes also apply to window time already recorded."
+
+// OfferProjectList asks whether to open the project list now.
+func OfferProjectList() bool {
+	return messageBox("Your Projects", ProjectListText, mbYesNo|mbIconQuestion) == idYes
+}
+
 // HasExistingDB checks if any timewarp-*.db files exist in the given directory.
 func HasExistingDB(dir string) bool {
 	matches, err := filepath.Glob(filepath.Join(dir, "timewarp-*.db"))

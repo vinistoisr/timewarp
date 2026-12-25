@@ -7,18 +7,20 @@ import (
 	"github.com/vinistoisr/timewarp/internal/claude"
 	"github.com/vinistoisr/timewarp/internal/claudewin"
 	"github.com/vinistoisr/timewarp/internal/db"
+	"github.com/vinistoisr/timewarp/internal/settings"
 )
 
-// Options are the attribution thresholds.
+// Options are the project rules and the attribution thresholds.
 type Options struct {
 	Idle    time.Duration // inactivity at or above this is away time
 	TurnGap time.Duration // event gap that ends a busy run
 	Recent  time.Duration // how recent a session event must be for a generic Claude window
+	Rules   settings.Rules
 }
 
 // DefaultOptions returns the thresholds from the spec.
 func DefaultOptions() Options {
-	return Options{Idle: 10 * time.Minute, TurnGap: 10 * time.Minute, Recent: 2 * time.Minute}
+	return Options{Idle: 10 * time.Minute, TurnGap: 10 * time.Minute, Recent: 2 * time.Minute, Rules: settings.FlowRules()}
 }
 
 // Assignment is time credited to one billing code.
@@ -45,6 +47,7 @@ type session struct {
 	busy     []Interval
 	focus    []Interval
 	points   []point
+	named    string // project the session title names, used when no event does
 }
 
 // Attribute assigns time to billing codes and returns the clock intervals
@@ -75,7 +78,7 @@ func Attribute(d Data, f Folders, o Options) ([]Assignment, []Interval) {
 				out = append(out, assignClaudeFocus(fc, piece, byHost[fc.Host], o)...)
 				continue
 			}
-			out = append(out, windowAssignment(fc, piece, f))
+			out = append(out, windowAssignment(fc, piece, f, o.Rules))
 		}
 	}
 	for _, s := range sessions {
@@ -111,7 +114,10 @@ func buildSessions(evs []db.ClaudeEvent, f Folders, o Options) []*session {
 			}
 		}
 		s.busy = busyRuns(s.events, o.TurnGap)
-		s.points = refPoints(s.events, f)
+		s.points = refPoints(s.events, f, o.Rules)
+		if len(s.points) == 0 {
+			s.named = o.Rules.WindowProject(s.title, "")
+		}
 	}
 	return list
 }
@@ -144,7 +150,7 @@ func busyRuns(evs []db.ClaudeEvent, gap time.Duration) []Interval {
 
 // refPoints returns the moments a session's current billing code is set:
 // the strongest resolvable ref of each event timestamp.
-func refPoints(evs []db.ClaudeEvent, f Folders) []point {
+func refPoints(evs []db.ClaudeEvent, f Folders, rules settings.Rules) []point {
 	var pts []point
 	for i := 0; i < len(evs); {
 		j := i
@@ -153,6 +159,9 @@ func refPoints(evs []db.ClaudeEvent, f Folders) []point {
 		for ; j < len(evs) && evs[j].TS.Equal(evs[i].TS); j++ {
 			e := evs[j]
 			class := f.Classify(e.RefKind, e.RefNumber)
+			if class == "proposal" && !rules.Flow {
+				class = "" // recorded under Flow rules, which are now off
+			}
 			if class == "" || claude.Strength(e.RefKind) <= bestStrength {
 				continue
 			}
@@ -194,6 +203,9 @@ func (s *session) assignments() []Assignment {
 }
 
 func (s *session) assignmentAt(piece Interval) Assignment {
+	if len(s.points) == 0 && s.named != "" {
+		return Assignment{Kind: "project", Code: s.named, Label: s.title, Interval: piece}
+	}
 	if len(s.points) == 0 {
 		return Assignment{Kind: "unassigned", Code: "Unassigned", Label: s.title, Interval: piece}
 	}
@@ -228,6 +240,10 @@ func assignClaudeFocus(fc Focus, piece Interval, sessions []*session, o Options)
 	if match != nil {
 		match.focus = append(match.focus, piece)
 		return nil
+	}
+	// Not a Claude Code session, for example an editor with a project open.
+	if p := o.Rules.WindowProject(fc.Title, ""); p != "" {
+		return []Assignment{{Kind: "project", Code: p, Label: fc.Title, Interval: piece}}
 	}
 	var out []Assignment
 	for start := piece.Start; start.Before(piece.End); start = start.Add(time.Minute) {
@@ -292,9 +308,14 @@ func recentSession(sessions []*session, at time.Time, window time.Duration) *ses
 	return best
 }
 
-// windowAssignment credits a non-Claude focus piece by the number in its title.
-func windowAssignment(fc Focus, piece Interval, f Folders) Assignment {
-	if fc.Project != "" {
+// windowAssignment credits a non-Claude focus piece by its title: a listed
+// project first, then a Flow number checked against the folders, then any
+// other number format.
+func windowAssignment(fc Focus, piece Interval, f Folders, rules settings.Rules) Assignment {
+	if p := rules.Listed(fc.Title); p != "" {
+		return Assignment{Kind: "project", Code: p, Label: fc.Title, Interval: piece}
+	}
+	if rules.Flow && fc.Project != "" {
 		switch f.Classify("mention", fc.Project) {
 		case "project":
 			return Assignment{Kind: "project", Code: fc.Project, Label: fc.Title, Interval: piece}
@@ -302,6 +323,9 @@ func windowAssignment(fc Focus, piece Interval, f Folders) Assignment {
 			return Assignment{Kind: "admin", Code: "Admin", Label: proposalLabel(fc.Project, f), Interval: piece}
 		}
 		return Assignment{Kind: "unassigned", Code: "Unassigned", Label: fc.Title, Interval: piece}
+	}
+	if n := rules.Number(fc.Title); n != "" {
+		return Assignment{Kind: "project", Code: n, Label: fc.Title, Interval: piece}
 	}
 	return Assignment{Kind: "other", Code: "Other: " + fc.Process, Label: fc.Title, Interval: piece}
 }

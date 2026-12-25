@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/vinistoisr/timewarp/internal/db"
+	"github.com/vinistoisr/timewarp/internal/settings"
 )
 
 type transcriptLine struct {
@@ -69,7 +70,7 @@ func automatedPrompt(text string) bool {
 // Claude Code transcript: prompts, tool calls, and a stop at the last
 // timestamped line of each turn. Titles are the latest ai-title seen, and the
 // session's final title fills events that came before the first one.
-func EventsFromTranscript(r io.Reader, host, user string) ([]db.ClaudeEvent, error) {
+func EventsFromTranscript(rules settings.Rules, r io.Reader, host, user string) ([]db.ClaudeEvent, error) {
 	br := bufio.NewReaderSize(r, 1<<20)
 	var evs []db.ClaudeEvent
 	title := ""
@@ -109,14 +110,14 @@ func EventsFromTranscript(r io.Reader, host, user string) ([]db.ClaudeEvent, err
 							if automatedPrompt(text) {
 								refText = "" // the turn counts as busy, but its text names no project
 							}
-							evs = append(evs, eventsFor(ExtractRefs(refText, nil, l.Cwd), base)...)
+							evs = append(evs, eventsFor(ExtractRefs(rules, refText, nil, l.Cwd), base)...)
 							inTurn = true
 						}
 					case "assistant":
 						for _, b := range list {
 							if b.Type == "tool_use" {
 								base.Event = "tool"
-								evs = append(evs, eventsFor(ExtractRefs("", b.Input, l.Cwd), base)...)
+								evs = append(evs, eventsFor(ExtractRefs(rules, "", b.Input, l.Cwd), base)...)
 							}
 						}
 					}
@@ -142,6 +143,10 @@ func EventsFromTranscript(r io.Reader, host, user string) ([]db.ClaudeEvent, err
 
 // Backfill imports every *.jsonl transcript under root into the DB in dbpath.
 func Backfill(root, dbpath string) (files, inserted int, err error) {
+	rules, err := settings.Load(dbpath)
+	if err != nil {
+		return 0, 0, err
+	}
 	t, err := db.Open(dbpath)
 	if err != nil {
 		return 0, 0, err
@@ -157,7 +162,7 @@ func Backfill(root, dbpath string) (files, inserted int, err error) {
 		if err != nil {
 			return nil
 		}
-		evs, err := EventsFromTranscript(f, host, user)
+		evs, err := EventsFromTranscript(rules, f, host, user)
 		f.Close()
 		if err != nil {
 			return nil

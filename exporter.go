@@ -23,6 +23,7 @@ import (
 	"github.com/vinistoisr/timewarp/internal/db"
 	"github.com/vinistoisr/timewarp/internal/install"
 	"github.com/vinistoisr/timewarp/internal/mcp"
+	"github.com/vinistoisr/timewarp/internal/settings"
 	"github.com/vinistoisr/timewarp/internal/timesheet"
 	"github.com/vinistoisr/timewarp/internal/tray"
 	"github.com/vinistoisr/timewarp/internal/windowinfo"
@@ -139,7 +140,7 @@ func init() {
 	flag.BoolVar(&silentMode, "silent", false, "Run without system tray icon")
 	flag.BoolVar(&installMode, "install", false, "Install as a startup task (runs at logon)")
 	flag.BoolVar(&uninstallMode, "uninstall", false, "Remove the startup task")
-	flag.StringVar(&dbpath, "dbpath", "", "Directory for DB file(s) (default: same directory as the executable)")
+	flag.StringVar(&dbpath, "dbpath", "", "Directory for DB file(s) (default: the folder chosen at first run, else the executable's)")
 	flag.BoolVar(&claudeHookMode, "claudehook", false, "Record a Claude Code hook event from stdin (used by Claude Code hooks)")
 	flag.BoolVar(&claudeBackfillMode, "claudebackfill", false, "Import existing Claude Code transcripts into the DB")
 	flag.BoolVar(&timesheetMode, "timesheet", false, "Print hours per project per day")
@@ -147,15 +148,93 @@ func init() {
 	flag.StringVar(&tsTo, "to", "", "Timesheet end date YYYY-MM-DD, inclusive (default: today)")
 	flag.StringVar(&tsCSV, "csv", "", "Also write the timesheet to this CSV file")
 	flag.IntVar(&tsIdleMin, "idle", 10, "Timesheet: inactivity of this many minutes or more is away time")
-	flag.StringVar(&projectRoot, "projectroot", timesheet.DefaultProjectRoot, "Timesheet: folder holding <year>\\<number> project folders")
-	flag.StringVar(&proposalRoot, "proposalroot", timesheet.DefaultProposalRoot, "Timesheet: folder holding proposal folders")
+	flag.StringVar(&projectRoot, "projectroot", "", "Timesheet, Flow rules: folder holding <year>\\<number> project folders (default: from the settings, else "+timesheet.DefaultProjectRoot+")")
+	flag.StringVar(&proposalRoot, "proposalroot", "", "Timesheet, Flow rules: folder holding proposal folders (default: from the settings, else "+timesheet.DefaultProposalRoot+")")
+}
+
+// dataDir returns the data folder: -dbpath, else the folder chosen on this PC,
+// else the folder of the executable.
+func dataDir() string {
+	if dbpath != "" {
+		return dbpath
+	}
+	if dir := settings.RememberedFolder(); dir != "" {
+		return dir
+	}
+	return db.ExeDir()
+}
+
+// createSettings puts a starter settings file in a new data folder. A folder
+// that already has data keeps working by the rules it was recorded with. It
+// reports whether the user should list projects.
+func createSettings(dir string) (listProjects bool) {
+	if tray.HasExistingDB(dir) {
+		return false
+	}
+	_, err := os.Stat(timesheet.DefaultProjectRoot)
+	flow := err == nil
+	made, err := settings.Create(dir, flow)
+	if err != nil {
+		log.Printf("Could not create the settings file: %v", err)
+	}
+	return made && err == nil && !flow
+}
+
+// Replaced in tests, which must not touch the real startup task or Claude Code.
+var (
+	installed = func() bool {
+		user, err := install.CurrentUser()
+		return err == nil && install.HasTask(user)
+	}
+	reinstall = doInstall
+)
+
+// changeDataDir moves tracking to another folder. Existing data stays where it
+// is. It returns a message for the user.
+func changeDataDir(newPath string) string {
+	old := dataDir()
+	if strings.EqualFold(filepath.Clean(old), filepath.Clean(newPath)) {
+		return "Timewarp already saves to this folder."
+	}
+	t, err := db.Open(newPath) // open first, so a bad folder does not stop tracking
+	if err != nil {
+		return fmt.Sprintf("Could not use this folder, so nothing changed:\n%v", err)
+	}
+	if err := settings.Copy(old, newPath); err != nil {
+		log.Printf("Could not copy the settings file: %v", err)
+	}
+	prev := getTracker()
+	setTracker(t)
+	if prev != nil {
+		prev.Close()
+	}
+	dbpath = newPath
+	log.Printf("DB path changed to: %s", newPath)
+
+	msg := "Timewarp now saves to:\n" + newPath + "\n\nEarlier data is still in:\n" + old +
+		"\nTo keep it in your reports, quit Timewarp and move the timewarp-*.db files to the new folder."
+	if err := settings.RememberFolder(newPath); err != nil {
+		msg += fmt.Sprintf("\n\nThe choice could not be saved for next time: %v", err)
+	}
+	// The startup task, hooks and MCP server each name the folder.
+	if installed() {
+		if err := reinstall(); err != nil {
+			msg += fmt.Sprintf("\n\nAutomatic start still uses the old folder: %v", err)
+		} else {
+			msg += "\n\nAutomatic start and Claude Code were updated. Restart open Claude Code sessions."
+		}
+	}
+	if tray.IsClaudeConnected() {
+		if exe, err := os.Executable(); err == nil {
+			tray.ConnectClaude(exe, newPath)
+			msg += "\n\nClaude Desktop was updated. Restart it to use the new folder."
+		}
+	}
+	return msg
 }
 
 func runTimesheet() error {
-	path := dbpath
-	if path == "" {
-		path = db.ExeDir()
-	}
+	path := dataDir()
 	now := time.Now()
 	from := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
 	from = from.AddDate(0, 0, -((int(from.Weekday()) + 6) % 7))
@@ -254,10 +333,7 @@ func stopPrometheus() {
 }
 
 func runExporter(ctx context.Context) {
-	path := dbpath
-	if path == "" {
-		path = db.ExeDir()
-	}
+	path := dataDir()
 
 	t, err := db.Open(path)
 	if err != nil {
@@ -347,12 +423,13 @@ func doInstall() error {
 	if err != nil {
 		return fmt.Errorf("could not determine current user: %w", err)
 	}
-	path := dbpath
-	if path == "" {
-		path = db.ExeDir()
-	}
+	path := dataDir()
+	createSettings(path)
 	if err := install.InstallTask(user, exePath, path); err != nil {
 		return err
+	}
+	if err := settings.RememberFolder(path); err != nil {
+		fmt.Println("Data folder not remembered:", err)
 	}
 	fmt.Printf("Startup task %s installed for %s.\n", install.TaskName(user), user)
 	if err := install.InstallHooks(exePath, path); err != nil {
@@ -391,10 +468,7 @@ func main() {
 	timesheet.ProjectRoot, timesheet.ProposalRoot = projectRoot, proposalRoot
 
 	if claudeHookMode {
-		path := dbpath
-		if path == "" {
-			path = db.ExeDir()
-		}
+		path := dataDir()
 		if err := claude.RunHook(os.Stdin, path); err != nil {
 			logHookError(path, err)
 		}
@@ -408,10 +482,7 @@ func main() {
 	}
 
 	if claudeBackfillMode {
-		path := dbpath
-		if path == "" {
-			path = db.ExeDir()
-		}
+		path := dataDir()
 		root := filepath.Join(os.Getenv("USERPROFILE"), ".claude", "projects")
 		files, n, err := claude.Backfill(root, path)
 		if err != nil {
@@ -447,10 +518,7 @@ func main() {
 	}
 
 	if mcpMode {
-		path := dbpath
-		if path == "" {
-			path = db.ExeDir()
-		}
+		path := dataDir()
 		if err := mcp.Run(path); err != nil {
 			fmt.Fprintf(os.Stderr, "MCP server error: %v\n", err)
 			os.Exit(1)
@@ -467,24 +535,26 @@ func main() {
 
 	// Onboarding: first-run DB folder selection
 	if dbpath == "" && !silentMode {
-		defaultDir := db.ExeDir()
-		if !tray.HasExistingDB(defaultDir) {
+		if !tray.HasExistingDB(dataDir()) {
 			picked := tray.RunOnboarding()
 			if picked == "" {
 				fmt.Fprintln(os.Stderr, "No folder selected. Exiting.")
 				os.Exit(0)
 			}
 			dbpath = picked
+			if err := settings.RememberFolder(picked); err != nil {
+				log.Printf("Could not remember the data folder: %v", err)
+			}
+			if createSettings(picked) && tray.OfferProjectList() {
+				tray.OpenInNotepad(settings.Path(picked))
+			}
 		}
 	}
 
 	// Onboarding: offer to create scheduled task
 	if user, err := install.CurrentUser(); err == nil && !silentMode && !install.HasTask(user) {
 		exePath, _ := os.Executable()
-		p := dbpath
-		if p == "" {
-			p = db.ExeDir()
-		}
+		p := dataDir()
 		tray.OfferScheduledTask(exePath, p)
 	}
 
@@ -497,11 +567,7 @@ func main() {
 	}
 
 	// Default: run with system tray icon
-	path := dbpath
-	if path == "" {
-		path = db.ExeDir()
-	}
-	tray.Run(path, tray.Callbacks{
+	tray.Run(tray.Callbacks{
 		OnReady: func() {
 			go runExporter(ctx)
 		},
@@ -535,10 +601,7 @@ func main() {
 			if err != nil {
 				return "", ""
 			}
-			p := dbpath
-			if p == "" {
-				p = db.ExeDir()
-			}
+			p := dataDir()
 			return exePath, p
 		},
 		GetMCPConfig: func() string {
@@ -546,10 +609,7 @@ func main() {
 			if err != nil {
 				return `{"error": "could not determine executable path"}`
 			}
-			p := dbpath
-			if p == "" {
-				p = db.ExeDir()
-			}
+			p := dataDir()
 			// Escape backslashes for JSON
 			exeEsc := strings.ReplaceAll(exePath, `\`, `\\`)
 			pathEsc := strings.ReplaceAll(p, `\`, `\\`)
@@ -562,21 +622,13 @@ func main() {
   }
 }`, exeEsc, pathEsc)
 		},
-		OnSetDBPath: func(newPath string) {
-			// Close old tracker
-			if t := getTracker(); t != nil {
-				t.Close()
-				setTracker(nil)
+		OnSetDBPath: changeDataDir,
+		OnEditSettings: func() {
+			dir := dataDir()
+			if _, err := settings.Create(dir, true); err != nil {
+				log.Printf("Could not create the settings file: %v", err)
 			}
-			// Open new tracker
-			t, err := db.Open(newPath)
-			if err != nil {
-				log.Printf("Failed to open DB at %s: %v", newPath, err)
-				return
-			}
-			setTracker(t)
-			dbpath = newPath
-			log.Printf("DB path changed to: %s", newPath)
+			tray.OpenInNotepad(settings.Path(dir))
 		},
 	})
 }

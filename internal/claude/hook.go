@@ -3,12 +3,14 @@ package claude
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"time"
 
 	"github.com/vinistoisr/timewarp/internal/db"
+	"github.com/vinistoisr/timewarp/internal/settings"
 )
 
 // HookInput is the JSON Claude Code passes to a command hook on stdin.
@@ -38,7 +40,7 @@ func eventKind(hookEvent string) string {
 
 // BuildEvents turns one hook invocation into claude_events rows: one per
 // number found, or a single ref_kind=none row.
-func BuildEvents(in HookInput, ts time.Time, host, user, title string) []db.ClaudeEvent {
+func BuildEvents(rules settings.Rules, in HookInput, ts time.Time, host, user, title string) []db.ClaudeEvent {
 	kind := eventKind(in.HookEventName)
 	if kind == "" {
 		return nil
@@ -51,7 +53,7 @@ func BuildEvents(in HookInput, ts time.Time, host, user, title string) []db.Clau
 	case "tool":
 		tool = in.ToolInput
 	}
-	return eventsFor(ExtractRefs(prompt, tool, in.Cwd), db.ClaudeEvent{
+	return eventsFor(ExtractRefs(rules, prompt, tool, in.Cwd), db.ClaudeEvent{
 		TS: ts.UTC(), Hostname: host, Username: user,
 		SessionID: in.SessionID, SessionTitle: title, Event: kind,
 	})
@@ -96,6 +98,9 @@ func RunHook(r io.Reader, dbpath string) error {
 		title = t.LastSessionTitle(in.SessionID)
 	}
 	host, _ := os.Hostname()
-	_, err = t.InsertClaudeEvents(BuildEvents(in, time.Now(), host, os.Getenv("USERNAME"), title))
-	return err
+	// A mistake in the settings must not lose the event: record it with the
+	// lines that are right, and log the mistake.
+	rules, rulesErr := settings.Load(dbpath)
+	_, err = t.InsertClaudeEvents(BuildEvents(rules, in, time.Now(), host, os.Getenv("USERNAME"), title))
+	return errors.Join(err, rulesErr)
 }

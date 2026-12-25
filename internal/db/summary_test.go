@@ -207,3 +207,31 @@ func TestWeekBoundariesAreLocal(t *testing.T) {
 		t.Errorf("ParseWeekStart = %v, %v; want local midnight", ws, err)
 	}
 }
+
+func TestDaily_UsesSettings(t *testing.T) {
+	dir := t.TempDir()
+	s := newSeed(t, dir, "PC")
+	at := time.Date(2026, 3, 2, 9, 0, 0, 0, pacific)
+	s.focus("acad.exe", "Acme lobby.dwg", at, time.Hour)
+	s.focus("acad.exe", "25-125.dwg", at.Add(time.Hour), time.Hour)
+	from, to := at.Add(-9*time.Hour), at.Add(15*time.Hour)
+	projects := func() string {
+		out := ""
+		for _, p := range daily(t, dir, from, to).Days[0].Attributed {
+			out += p.ProjectNumber + ";"
+		}
+		return out
+	}
+	if got := projects(); got != "25-125;" {
+		t.Errorf("no settings: %s", got)
+	}
+	file := filepath.Join(dir, "timewarp-settings.txt")
+	os.WriteFile(file, []byte("[projects]\nAcme\n"), 0o644)
+	if got := projects(); got != "Acme;" {
+		t.Errorf("listed project only: %s", got)
+	}
+	os.WriteFile(file, []byte("[project]\nAcme\n"), 0o644)
+	if _, err := GetDailyBreakdown(dir, from, to); err == nil {
+		t.Error("a mistake in the settings was ignored")
+	}
+}
