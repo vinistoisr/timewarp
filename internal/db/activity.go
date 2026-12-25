@@ -91,7 +91,7 @@ type activity struct {
 // Meetings count in full: people listen without touching the mouse.
 func (a activity) worked(f session, from, to time.Time) time.Duration {
 	d := f.within(from, to)
-	if d == 0 || isMeetingWindow(f.process, f.title) {
+	if d == 0 || IsMeetingWindow(f.process, f.title) {
 		return d
 	}
 	for _, i := range a.idle[f.host] {

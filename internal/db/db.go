@@ -279,7 +279,7 @@ func (t *Tracker) flushPending() {
 // saveSession writes a session, updating its rows if they already exist.
 func (t *Tracker) saveSession(p *pendingSession) {
 	secs := p.duration().Seconds()
-	if isMeetingWindow(p.processName, p.windowTitle) {
+	if IsMeetingWindow(p.processName, p.windowTitle) {
 		t.upsert("meeting_sessions", &p.meetingID,
 			[]string{"hostname", "username", "process_name", "subject", "started_at", "ended_at", "duration_seconds"},
 			p.hostname, p.username, p.processName, extractMeetingSubject(p.windowTitle),
@@ -314,8 +314,8 @@ func (t *Tracker) upsert(table string, id *int64, cols []string, vals ...any) {
 	}
 }
 
-// isMeetingWindow reports whether a window is a Teams or Zoom meeting.
-func isMeetingWindow(processName, windowTitle string) bool {
+// IsMeetingWindow reports whether a window is a Teams or Zoom meeting.
+func IsMeetingWindow(processName, windowTitle string) bool {
 	return (strings.EqualFold(processName, "ms-teams.exe") || strings.EqualFold(processName, "zoom.exe")) &&
 		strings.Contains(windowTitle, "Meeting")
 }

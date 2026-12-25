@@ -60,7 +60,7 @@ To remove: `timewarp.exe -uninstall`. If an older install left a task named `Tim
 
 `timewarp.exe -timesheet -from 2026-09-01 -to 2026-09-30 -dbpath "<folder>" [-csv sept.csv]`
 
-Hours per billing code per day from every PC's database in the folder. Claude Code sessions are credited to the project they work on (from `S:\PROJECT\<year>\<number> ...` paths and project numbers in prompts). A project counts whenever you or Claude were working on it; work on the same project at the same time counts once, work on different projects at the same time counts for each. Proposal work is billed to Admin. Idle time of 10 minutes or more is excluded (`-idle` to change). Rows are rounded to 0.5 h. The same report is available to Claude through the `get_timesheet` MCP tool.
+Hours per billing code per day from every PC's database in the folder. Claude Code sessions are credited to the project they work on (from `S:\PROJECT\<year>\<number> ...` paths and project numbers in prompts). A project counts whenever you or Claude were working on it; work on the same project at the same time counts once, work on different projects at the same time counts for each. Proposal work is billed to Admin. Idle time of 10 minutes or more is excluded (`-idle` to change), except in a Teams or Zoom meeting window, which counts in full. Rows are rounded to 0.5 h. The same report is available to Claude through the `get_timesheet` MCP tool.
 
 ### Step 3: Connect to your AI app
 

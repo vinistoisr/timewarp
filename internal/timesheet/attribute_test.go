@@ -177,3 +177,25 @@ func mustAttr(t *testing.T, d Data) []Assignment {
 	asg, _ := Attribute(d, testFolders, DefaultOptions())
 	return asg
 }
+
+func TestAttribute_ListeningInMeetingIsNotAway(t *testing.T) {
+	idle := []HostSpan{{Host: "H", Interval: iv(5, 55)}}
+	for _, c := range []struct {
+		proc, title string
+		want        time.Duration
+	}{
+		{"ms-teams.exe", "Meeting 26-104 Design Review", time.Hour},
+		{"Zoom.exe", "Zoom Meeting 26-104", time.Hour},
+		{"ms-teams.exe", "Chat 26-104 | Microsoft Teams", 10 * time.Minute},
+		{"EXCEL.EXE", "26-104 Meeting notes.xlsx", 10 * time.Minute},
+	} {
+		d := Data{Focus: []Focus{focus(0, 60, c.proc, c.title, "26-104")}, Idle: idle}
+		asg, clock := Attribute(d, testFolders, DefaultOptions())
+		if got := codeTotals(asg)["26-104"]; got != c.want {
+			t.Errorf("%s: billed %v, want %v", c.title, got, c.want)
+		}
+		if got := Total(Union(clock)); got != c.want {
+			t.Errorf("%s: clock %v, want %v", c.title, got, c.want)
+		}
+	}
+}

@@ -84,7 +84,7 @@ All `timewarp-*.db` files in the DB folder (every PC), excluding backups (any na
 
 ### Rules
 
-1. Idle: an inactivity period of 10 minutes or more is away time. Shorter gaps count as present. Threshold is a flag (`-idle 10m`).
+1. Idle: an inactivity period of 10 minutes or more is away time. Shorter gaps count as present. Threshold is a flag (`-idle 10`, in minutes). A focused Teams or Zoom meeting window counts in full, because people listen without touching the mouse (changed 2026-12-24).
 2. Focus intervals while present count for their target:
    - Claude windows (WindowsTerminal.exe, claude.exe, Code.exe): strip the leading status glyph and whitespace from the title, match `session_title` on the same host. If two sessions share the title, use the one with events nearest in time.
    - A generic title ("Claude", "Claude Code") or no match: the session on that host with an event in the preceding 2 minutes, else Unassigned.
