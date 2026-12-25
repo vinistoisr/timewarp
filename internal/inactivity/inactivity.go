@@ -1,7 +1,6 @@
 package inactivity
 
 import (
-	"fmt"
 	"syscall"
 	"time"
 	"unsafe"
@@ -19,31 +18,24 @@ type LASTINPUTINFO struct {
 	dwTime uint32
 }
 
-// GetInactivityTime retrieves the last input time in milliseconds
+// GetInactivityTime returns the time since the last keyboard or mouse input and
+// whether it has reached the threshold (in milliseconds). If Windows cannot
+// report the last input, the user counts as active.
 func GetInactivityTime(inactivityThreshold uint64) (time.Duration, bool) {
-	lastInputTime := getLastInputTime()
-	currentTime := GetTickCount()
-	elapsed := currentTime - lastInputTime
-
-	//	fmt.Println("Elapsed Time (ms):", elapsed)
-	//	fmt.Println("Converted time (ms):", uint64(lastInputTime))
-	inactivityTime := time.Duration(elapsed) * time.Millisecond
-	shouldIncrementCounter := inactivityTime >= time.Duration(inactivityThreshold)*time.Millisecond
-	return inactivityTime, shouldIncrementCounter
+	var info LASTINPUTINFO
+	info.cbSize = uint32(unsafe.Sizeof(info))
+	if ret, _, _ := getLastInputInfo.Call(uintptr(unsafe.Pointer(&info))); ret == 0 {
+		return 0, false
+	}
+	idle := sinceTick(GetTickCount(), info.dwTime)
+	return idle, idle >= time.Duration(inactivityThreshold)*time.Millisecond
 }
 
-// getLastInputTime retrieves the last input time in milliseconds
-func getLastInputTime() uint64 {
-	var lastInputInfo LASTINPUTINFO
-	lastInputInfo.cbSize = uint32(unsafe.Sizeof(lastInputInfo))
-
-	ret, _, _ := getLastInputInfo.Call(uintptr(unsafe.Pointer(&lastInputInfo)))
-	if ret == 0 { // Function call failed
-		fmt.Println("GetLastInputInfo failed")
-		return 0
-	}
-
-	return uint64(lastInputInfo.dwTime) // Return time in milliseconds
+// sinceTick returns the time from a 32-bit tick to the 64-bit tick count now.
+// The 32-bit value restarts from 0 every 49.7 days of uptime, so only the low
+// 32 bits can be compared.
+func sinceTick(now uint64, tick uint32) time.Duration {
+	return time.Duration(uint32(now)-tick) * time.Millisecond
 }
 
 func GetTickCount() uint64 {
